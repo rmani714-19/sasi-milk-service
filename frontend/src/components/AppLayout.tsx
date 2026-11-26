@@ -46,6 +46,7 @@ import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import SummarizeOutlinedIcon from '@mui/icons-material/SummarizeOutlined';
 import MyLocationOutlinedIcon from '@mui/icons-material/MyLocationOutlined';
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
+import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import { useAuth } from '../lib/auth';
 import { useAppTheme } from '../lib/appTheme';
@@ -89,6 +90,7 @@ const NAV: NavItem[] = [
   { section: 'Insights', to: '/reports', label: 'Reports', icon: <AssessmentOutlinedIcon />, perm: 'VIEW_REPORTS' },
 
   { section: 'Vehicles', to: '/vehicles', label: 'Vehicle Master', icon: <LocalShippingOutlinedIcon />, perm: 'VIEW_VEHICLES' },
+  { section: 'Vehicles', to: '/vehicles/live', label: 'Live Monitoring', icon: <VideocamOutlinedIcon />, perm: 'VIEW_CAMERA' },
   { section: 'Vehicles', to: '/vehicles/tracking', label: 'Live Tracking', icon: <MyLocationOutlinedIcon />, perm: 'VIEW_LIVE_LOCATION' },
   { section: 'Vehicles', to: '/vehicles/alerts', label: 'Alerts', icon: <WarningAmberOutlinedIcon />, perm: 'VIEW_ALERTS' },
 

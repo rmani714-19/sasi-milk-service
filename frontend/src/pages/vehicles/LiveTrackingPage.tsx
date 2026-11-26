@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
+import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
@@ -19,7 +20,8 @@ import type { Vehicle, VehicleLocationPoint, VehicleStatus } from '../../api/typ
 
 export function LiveTrackingPage() {
   const drivers = useDriverLookup();
-  const [selected, setSelected] = useState<number | null>(null);
+  const [search] = useSearchParams();
+  const [selected, setSelected] = useState<number | null>(Number(search.get('vehicle')) || null);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
 
@@ -133,6 +135,10 @@ export function LiveTrackingPage() {
                       ? `Last update ${new Date(selectedStatus.lastFixAt).toLocaleString()}`
                       : 'No fix received yet'}
                   </Typography>
+                  <Button size="small" variant="contained" startIcon={<VideocamOutlinedIcon />} sx={{ alignSelf: 'flex-start', mt: 0.5 }}
+                    component={RouterLink} to={`/vehicles/live?vehicle=${selectedVehicle.id}`}>
+                    View live camera
+                  </Button>
                 </Stack>
               </CardContent>
             </Card>

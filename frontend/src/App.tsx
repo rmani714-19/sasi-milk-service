@@ -24,6 +24,7 @@ import { PaymentReportsPage } from './pages/payments/PaymentReportsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { VehicleMasterPage } from './pages/vehicles/VehicleMasterPage';
 import { VehicleDetailPage } from './pages/vehicles/VehicleDetailPage';
+import { LiveMonitoringPage } from './pages/vehicles/LiveMonitoringPage';
 import { LiveTrackingPage } from './pages/vehicles/LiveTrackingPage';
 import { VehicleAlertsPage } from './pages/vehicles/VehicleAlertsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
@@ -62,6 +63,7 @@ export function App() {
           <Route path="payments/reports" element={<PaymentReportsPage />} />
           <Route path="reports" element={<ReportsPage />} />
           <Route path="vehicles" element={<VehicleMasterPage />} />
+          <Route path="vehicles/live" element={<LiveMonitoringPage />} />
           <Route path="vehicles/tracking" element={<LiveTrackingPage />} />
           <Route path="vehicles/alerts" element={<VehicleAlertsPage />} />
           <Route path="vehicles/:vehicleId" element={<VehicleDetailPage />} />

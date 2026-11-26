@@ -7,6 +7,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) and
 [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
 
+**Database:** the PostgreSQL setup is its own project in [`database/`](database/README.md) — Docker server,
+first-time creation of roles / tables / indexes, and a verified daily backup with restore.
+
 ## Status
 
 | Area | State |

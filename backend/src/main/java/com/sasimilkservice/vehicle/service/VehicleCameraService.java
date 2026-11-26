@@ -33,41 +33,102 @@ public class VehicleCameraService {
     private final VehicleDeviceRepository devices;
     private final VehicleCameraProvider provider;
     private final AuditRecorder audit;
+    private final com.sasimilkservice.vehicle.camera.CameraStreamService streams;
 
     public VehicleCameraService(VehicleCameraRepository cameras, VehicleDeviceRepository devices,
-                                VehicleCameraProvider provider, AuditRecorder audit) {
+                                VehicleCameraProvider provider, AuditRecorder audit,
+                                com.sasimilkservice.vehicle.camera.CameraStreamService streams) {
         this.cameras = cameras;
         this.devices = devices;
         this.provider = provider;
         this.audit = audit;
+        this.streams = streams;
     }
 
     public List<VehicleCamera> camerasOf(long vehicleId) {
-        return cameras.findByVehicleId(vehicleId);
+        return cameras.findByVehicleId(vehicleId).stream()
+                .filter(c -> c.getStatus() != VehicleCamera.Status.REMOVED).toList();
     }
 
     public VehicleCamera require(long id) {
         return cameras.findById(id).orElseThrow(() -> NotFoundException.of("VehicleCamera", id));
     }
 
+    /** What an administrator can set on a camera. {@code deviceId} is the GPS/DVR unit the camera is wired to. */
+    public record CameraInput(Long deviceId, VehicleCamera.CameraType cameraType, Short cameraChannel,
+                              String cameraName, String providerCameraId, String manufacturer, String model,
+                              String serialNumber, VehicleCamera.StreamProtocol streamProtocol, String resolution,
+                              VehicleCamera.VideoCodec videoCodec, java.time.LocalDate installedOn,
+                              VehicleCamera.Status status) {
+    }
+
     @Transactional
-    public VehicleCamera register(long vehicleId, long deviceId, VehicleCamera.CameraType cameraType,
-                                  Short channel, String name, String providerCameraId) {
-        VehicleDevice d = devices.findById(deviceId).orElseThrow(() -> NotFoundException.of("VehicleDevice", deviceId));
-        if (!Objects.equals(d.getVehicleId(), vehicleId)) {
-            throw new BusinessRuleException("This device is not attached to this vehicle");
-        }
+    public VehicleCamera register(long vehicleId, CameraInput in) {
         VehicleCamera c = new VehicleCamera();
         c.setVehicleId(vehicleId);
-        c.setDeviceId(deviceId);
-        c.setCameraType(cameraType);
-        c.setCameraChannel(channel);
-        c.setCameraName(name);
-        c.setProviderCameraId(providerCameraId);
+        apply(c, vehicleId, in);
         c = cameras.save(c);
         audit.record("VEHICLE_CAMERA_REGISTERED", "Vehicle", vehicleId,
-                cameraType + " camera registered (" + c.getId() + ")");
+                c.getCameraType() + " camera registered (" + c.getId() + ")");
         return c;
+    }
+
+    @Transactional
+    public VehicleCamera update(long vehicleId, long cameraId, CameraInput in) {
+        VehicleCamera c = requireOnVehicle(vehicleId, cameraId);
+        if (c.getStatus() == VehicleCamera.Status.REMOVED) {
+            throw new BusinessRuleException("This camera has been removed");
+        }
+        apply(c, vehicleId, in);
+        audit.record("VEHICLE_CAMERA_UPDATED", "VehicleCamera", cameraId, "Camera " + cameraId + " details changed");
+        if (c.getStatus() != VehicleCamera.Status.ACTIVE) {
+            streams.endAllFor(cameraId, com.sasimilkservice.vehicle.domain.CameraStreamSession.EndReason.CAMERA_REMOVED);
+        }
+        return c;
+    }
+
+    /** Removing keeps the history (sessions, usage, alerts) — the camera is retired, not deleted. */
+    @Transactional
+    public void remove(long vehicleId, long cameraId) {
+        VehicleCamera c = requireOnVehicle(vehicleId, cameraId);
+        c.setStatus(VehicleCamera.Status.REMOVED);
+        c.setCameraChannel(null); // frees the channel for a replacement camera
+        streams.endAllFor(cameraId, com.sasimilkservice.vehicle.domain.CameraStreamSession.EndReason.CAMERA_REMOVED);
+        audit.record("VEHICLE_CAMERA_REMOVED", "VehicleCamera", cameraId, "Camera " + cameraId + " removed from vehicle " + vehicleId);
+    }
+
+    private void apply(VehicleCamera c, long vehicleId, CameraInput in) {
+        if (in.deviceId() != null) {
+            VehicleDevice d = devices.findById(in.deviceId())
+                    .orElseThrow(() -> NotFoundException.of("VehicleDevice", in.deviceId()));
+            if (!Objects.equals(d.getVehicleId(), vehicleId)) {
+                throw new BusinessRuleException("This device is not attached to this vehicle");
+            }
+            c.setDeviceId(in.deviceId());
+        }
+        if (c.getDeviceId() == null) {
+            throw new BusinessRuleException("Choose the device this camera is connected to");
+        }
+        if (in.cameraType() != null) {
+            c.setCameraType(in.cameraType());
+        }
+        c.setCameraChannel(in.cameraChannel());
+        c.setCameraName(blank(in.cameraName()));
+        c.setProviderCameraId(blank(in.providerCameraId()));
+        c.setManufacturer(blank(in.manufacturer()));
+        c.setModel(blank(in.model()));
+        c.setSerialNumber(blank(in.serialNumber()));
+        c.setStreamProtocol(in.streamProtocol());
+        c.setResolution(blank(in.resolution()));
+        c.setVideoCodec(in.videoCodec());
+        c.setInstalledOn(in.installedOn());
+        if (in.status() != null && in.status() != VehicleCamera.Status.REMOVED) {
+            c.setStatus(in.status());
+        }
+    }
+
+    private static String blank(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
     }
 
     public CameraStatus statusOf(long vehicleId, long cameraId) {

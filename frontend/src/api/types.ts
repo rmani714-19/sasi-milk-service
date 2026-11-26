@@ -399,7 +399,7 @@ export interface VehicleTrip {
   status: 'ONGOING' | 'COMPLETED' | 'UNKNOWN';
 }
 
-export type VehicleCameraType = 'FRONT' | 'CABIN' | 'REAR' | 'SIDE' | 'OTHER';
+export type VehicleCameraType = 'FRONT' | 'CABIN' | 'REAR' | 'SIDE' | 'CARGO' | 'OTHER';
 
 export interface VehicleCamera {
   id: number;
@@ -408,7 +408,18 @@ export interface VehicleCamera {
   cameraType: VehicleCameraType;
   cameraChannel?: number;
   cameraName?: string;
-  status: 'ACTIVE' | 'INACTIVE' | 'FAULTY';
+  status: 'ACTIVE' | 'INACTIVE' | 'FAULTY' | 'REMOVED';
+  providerCameraId?: string;
+  manufacturer?: string;
+  model?: string;
+  serialNumber?: string;
+  streamProtocol?: 'RTSP' | 'RTMP' | 'WEBRTC' | 'HLS' | 'SDK' | 'OTHER';
+  resolution?: string;
+  videoCodec?: 'H264' | 'H265' | 'OTHER';
+  installedOn?: string;
+  connectivity: 'ONLINE' | 'OFFLINE' | 'UNKNOWN';
+  lastHeartbeatAt?: string;
+  lastStatusChangeAt?: string;
 }
 
 export interface LiveStreamInfo {
@@ -442,6 +453,11 @@ export type VehicleAlertType =
   | 'GEOFENCE_ENTRY'
   | 'GEOFENCE_EXIT'
   | 'CAMERA_OFFLINE'
+  | 'CAMERA_RECONNECTED'
+  | 'STORAGE_ERROR'
+  | 'VIDEO_SIGNAL_LOST'
+  | 'POWER_LOST'
+  | 'STORAGE_TAMPER'
   | 'DEVICE_TAMPER'
   | 'ACCIDENT'
   | 'OTHER';
@@ -595,4 +611,89 @@ export interface PaymentFlag {
   resolutionNote?: string;
   resolvedBy?: number;
   resolvedAt?: string;
+}
+
+/* ---------------------------------------------------------------- live camera monitoring */
+
+export type StreamQuality = 'LOW' | 'MEDIUM' | 'HIGH' | 'FULL_HD';
+
+export interface LiveCamera {
+  id: number;
+  cameraType: VehicleCameraType;
+  cameraName?: string;
+  status: string;
+  connectivity: 'ONLINE' | 'OFFLINE' | 'UNKNOWN';
+  lastHeartbeatAt?: string;
+  viewers: number;
+}
+
+export interface VehicleLive {
+  vehicleId: number;
+  code: string;
+  registrationNumber: string;
+  description?: string;
+  make?: string;
+  model?: string;
+  driverId?: number;
+  gpsOnline: boolean;
+  lastFixAt?: string;
+  latitude?: number;
+  longitude?: number;
+  speedKmph?: number;
+  cameraStatus: 'ONLINE' | 'PARTIAL' | 'DISCONNECTED' | 'NO_CAMERA' | 'UNKNOWN';
+  activeViewers: number;
+  lastCameraHeartbeatAt?: string;
+  cameras: LiveCamera[];
+}
+
+export interface StreamStart {
+  available: boolean;
+  message?: string;
+  sessionId?: string;
+  quality?: StreamQuality;
+  protocol?: string;
+  url?: string;
+  fallbackProtocol?: string;
+  fallbackUrl?: string;
+  expiresAt?: string;
+  iceServers: string[];
+  heartbeatSeconds: number;
+  idleTimeoutSeconds: number;
+  bitrateKbps: number;
+}
+
+export interface StreamHeartbeat {
+  status: 'ACTIVE' | 'ENDED';
+  expiresAt?: string;
+  estimatedBytes: number;
+  durationSeconds: number;
+  suggestedQuality?: StreamQuality;
+}
+
+export interface CameraUsageRow {
+  period: string;
+  vehicleId: number;
+  registrationNumber: string;
+  cameraId: number;
+  camera: string;
+  sessions: number;
+  secondsStreamed: number;
+  estimatedBytes: number;
+}
+
+export interface CameraSession {
+  id: string;
+  cameraId: number;
+  vehicleId: number;
+  userId: number;
+  username?: string;
+  quality: StreamQuality;
+  protocol?: string;
+  status: 'ACTIVE' | 'ENDED';
+  startedAt: string;
+  endedAt?: string;
+  endReason?: string;
+  clientIp?: string;
+  estimatedBytes: number;
+  qualityChanges: number;
 }

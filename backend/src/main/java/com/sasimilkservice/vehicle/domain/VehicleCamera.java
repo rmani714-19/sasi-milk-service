@@ -21,9 +21,15 @@ import lombok.Setter;
 @Setter
 public class VehicleCamera {
 
-    public enum CameraType { FRONT, CABIN, REAR, SIDE, OTHER }
+    public enum CameraType { FRONT, CABIN, REAR, SIDE, CARGO, OTHER }
 
-    public enum Status { ACTIVE, INACTIVE, FAULTY }
+    public enum Status { ACTIVE, INACTIVE, FAULTY, REMOVED }
+
+    public enum Connectivity { ONLINE, OFFLINE, UNKNOWN }
+
+    public enum StreamProtocol { RTSP, RTMP, WEBRTC, HLS, SDK, OTHER }
+
+    public enum VideoCodec { H264, H265, OTHER }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -52,4 +58,34 @@ public class VehicleCamera {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private Status status = Status.ACTIVE;
+
+    private String manufacturer;
+
+    private String model;
+
+    @Column(name = "serial_number")
+    private String serialNumber;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "stream_protocol")
+    private StreamProtocol streamProtocol;
+
+    private String resolution;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "video_codec")
+    private VideoCodec videoCodec;
+
+    @Column(name = "installed_on")
+    private java.time.LocalDate installedOn;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private Connectivity connectivity = Connectivity.UNKNOWN;
+
+    @Column(name = "last_heartbeat_at")
+    private java.time.Instant lastHeartbeatAt;
+
+    @Column(name = "last_status_change_at")
+    private java.time.Instant lastStatusChangeAt;
 }

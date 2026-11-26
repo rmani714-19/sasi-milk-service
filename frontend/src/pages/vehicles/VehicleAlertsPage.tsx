@@ -13,6 +13,7 @@ import TextField from '@mui/material/TextField';
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { alertLabel } from '../../lib/alertLabels';
 import { PageHeader } from '../../components/PageHeader';
 import { StatusChip } from '../../components/StatusChip';
 import { EmptyState, QueryBoundary, TableSkeleton, useToast } from '../../components/ui';
@@ -88,7 +89,7 @@ export function VehicleAlertsPage() {
                   {list.map((a) => (
                     <TableRow key={a.id} hover>
                       <TableCell sx={{ fontWeight: 600 }}>{vehicleLabel(a.vehicleId)}</TableCell>
-                      <TableCell>{a.alertType.replace(/_/g, ' ')}</TableCell>
+                      <TableCell>{alertLabel(a.alertType)}</TableCell>
                       <TableCell>
                         <StatusChip
                           status={a.severity === 'CRITICAL' ? 'FAILED' : a.severity === 'WARNING' ? 'PENDING' : 'ACTIVE'}

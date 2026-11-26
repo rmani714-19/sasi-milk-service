@@ -1,0 +1,123 @@
+# =============================================================================
+# SASI MILK SERVICE — standalone database stack
+#
+#   db        PostgreSQL server. On its first start it creates the roles, the database and the extensions.
+#   migrate   Flyway. Creates / updates the tables, indexes and reference data from ./migrations, then exits.
+#             Safe to run again at any time — it only applies what is new.
+#   backup    Daily verified dump with rotation (cron inside the container).
+#   tools     (profile "tools") restore and maintenance, with the superuser. Not started by default.
+#
+#   cp .env.example .env     # set passwords
+#   docker compose up -d --build
+# =============================================================================
+name: sasi-db
+
+services:
+  db:
+    image: postgres:${POSTGRES_VERSION:-18}
+    container_name: sasi-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: postgres
+      DB_NAME: ${DB_NAME:-sasi_milk_service}
+      DB_OWNER_USER: ${DB_OWNER_USER:-sasi_owner}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      DB_APP_USER: ${DB_APP_USER:-sasi_app}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      DB_BACKUP_USER: ${DB_BACKUP_USER:-sasi_backup}
+      DB_BACKUP_PASSWORD: ${DB_BACKUP_PASSWORD:?set DB_BACKUP_PASSWORD in .env}
+      TZ: ${TZ:-Asia/Kolkata}
+    command:
+      - postgres
+      - -c
+      - timezone=UTC
+      - -c
+      - log_min_duration_statement=1000      # log queries slower than 1 s
+      - -c
+      - log_connections=off
+    ports:
+      # Loopback only. To let the application on ANOTHER machine connect, put the app on the same Docker network
+      # or change this deliberately — see README "Security".
+      - "127.0.0.1:${DB_PORT:-5440}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./docker/bootstrap:/docker-entrypoint-initdb.d:ro
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+  migrate:
+    image: flyway/flyway:${FLYWAY_VERSION:-11}
+    container_name: sasi-db-migrate
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      FLYWAY_URL: jdbc:postgresql://db:5432/${DB_NAME:-sasi_milk_service}
+      FLYWAY_USER: ${DB_OWNER_USER:-sasi_owner}
+      FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD}
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+      FLYWAY_CONNECT_RETRIES: "10"
+      FLYWAY_BASELINE_ON_MIGRATE: "false"
+      FLYWAY_VALIDATE_ON_MIGRATE: "true"
+      FLYWAY_CLEAN_DISABLED: "true"           # `flyway clean` would wipe the database — never allow it here
+    command: migrate
+    volumes:
+      - ./migrations:/flyway/sql:ro
+    restart: "no"
+
+  backup:
+    build:
+      context: ./docker/backup
+      args:
+        POSTGRES_VERSION: ${POSTGRES_VERSION:-18}
+    image: sasi-db-backup:local
+    container_name: sasi-db-backup
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      DB_NAME: ${DB_NAME:-sasi_milk_service}
+      DB_BACKUP_USER: ${DB_BACKUP_USER:-sasi_backup}
+      DB_BACKUP_PASSWORD: ${DB_BACKUP_PASSWORD}
+      BACKUP_CRON: ${BACKUP_CRON:-0 2 * * *}
+      BACKUP_ON_START: ${BACKUP_ON_START:-false}
+      BACKUP_RETAIN_DAILY: ${BACKUP_RETAIN_DAILY:-14}
+      BACKUP_RETAIN_WEEKLY: ${BACKUP_RETAIN_WEEKLY:-8}
+      BACKUP_RETAIN_MONTHLY: ${BACKUP_RETAIN_MONTHLY:-12}
+      BACKUP_UPLOAD_CMD: ${BACKUP_UPLOAD_CMD:-}
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - ./backups:/backups
+
+  tools:
+    profiles: ["tools"]
+    image: sasi-db-backup:local
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: []
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ${DB_NAME:-sasi_milk_service}
+      DB_OWNER_USER: ${DB_OWNER_USER:-sasi_owner}
+      DB_APP_USER: ${DB_APP_USER:-sasi_app}
+      DB_BACKUP_USER: ${DB_BACKUP_USER:-sasi_backup}
+    volumes:
+      - ./backups:/backups
+
+volumes:
+  pgdata:
+    name: sasi_db_pgdata

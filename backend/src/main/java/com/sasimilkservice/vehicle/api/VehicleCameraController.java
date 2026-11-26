@@ -5,8 +5,11 @@ import com.sasimilkservice.vehicle.api.dto.VehicleDtos.LiveStreamResponse;
 import com.sasimilkservice.vehicle.api.dto.VehicleDtos.PlaybackResponse;
 import com.sasimilkservice.vehicle.api.dto.VehicleDtos.RecordingResponse;
 import com.sasimilkservice.vehicle.api.dto.VehicleDtos.RegisterCameraRequest;
+import com.sasimilkservice.vehicle.camera.CameraHealthService;
+import com.sasimilkservice.vehicle.domain.VehicleAlert;
 import com.sasimilkservice.vehicle.service.VehicleCameraService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -35,9 +38,11 @@ public class VehicleCameraController {
     private static final String MANAGE = "hasAnyAuthority('MANAGE_VEHICLES','ALL')";
 
     private final VehicleCameraService service;
+    private final CameraHealthService health;
 
-    public VehicleCameraController(VehicleCameraService service) {
+    public VehicleCameraController(VehicleCameraService service, CameraHealthService health) {
         this.service = service;
+        this.health = health;
     }
 
     @GetMapping("/{vehicleId}/cameras")
@@ -50,8 +55,41 @@ public class VehicleCameraController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize(MANAGE)
     public CameraResponse register(@PathVariable long vehicleId, @Valid @RequestBody RegisterCameraRequest r) {
-        return CameraResponse.from(service.register(vehicleId, r.deviceId(), r.cameraType(), r.cameraChannel(),
-                r.cameraName(), r.providerCameraId()));
+        return CameraResponse.from(service.register(vehicleId, r.toInput()));
+    }
+
+    @org.springframework.web.bind.annotation.PutMapping("/{vehicleId}/cameras/{cameraId}")
+    @PreAuthorize(MANAGE)
+    public CameraResponse update(@PathVariable long vehicleId, @PathVariable long cameraId,
+                                 @Valid @RequestBody RegisterCameraRequest r) {
+        return CameraResponse.from(service.update(vehicleId, cameraId, r.toInput()));
+    }
+
+    @org.springframework.web.bind.annotation.DeleteMapping("/{vehicleId}/cameras/{cameraId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize(MANAGE)
+    public void remove(@PathVariable long vehicleId, @PathVariable long cameraId) {
+        service.remove(vehicleId, cameraId);
+    }
+
+    /** Ask the camera provider right now whether the camera answers. */
+    @PostMapping("/{vehicleId}/cameras/{cameraId}/test")
+    @PreAuthorize(VIEW_CAMERA)
+    public CameraHealthService.TestResult test(@PathVariable long vehicleId, @PathVariable long cameraId) {
+        return health.test(vehicleId, cameraId);
+    }
+
+    /**
+     * A hardware event from the camera / DVR (storage error, video signal lost, power lost, storage removed).
+     * Meant for the device integration; also lets an administrator record one by hand.
+     */
+    @PostMapping("/{vehicleId}/cameras/{cameraId}/events")
+    @PreAuthorize(MANAGE)
+    public void event(@PathVariable long vehicleId, @PathVariable long cameraId, @Valid @RequestBody CameraEventRequest r) {
+        health.reportEvent(vehicleId, cameraId, r.type(), r.active() == null || r.active(), r.detail());
+    }
+
+    public record CameraEventRequest(@NotNull VehicleAlert.AlertType type, Boolean active, String detail) {
     }
 
     @GetMapping("/{vehicleId}/cameras/{cameraId}/live")

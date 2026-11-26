@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
-import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
@@ -23,17 +22,18 @@ import Tabs from '@mui/material/Tabs';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import VideocamOffOutlinedIcon from '@mui/icons-material/VideocamOffOutlined';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { useDriverLookup } from '../../api/common';
 import { PageHeader } from '../../components/PageHeader';
 import { StatusChip } from '../../components/StatusChip';
+import { CameraManagement } from '../../components/CameraManagement';
 import { ConfirmDialog, EmptyState, QueryBoundary, TableSkeleton, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
+import { alertLabel } from '../../lib/alertLabels';
 import type {
-  LiveStreamInfo, Vehicle, VehicleAlert, VehicleCamera, VehicleDevice, VehicleDeviceAssignment,
-  VehicleDriverAssignment, VehicleLocationPoint, VehicleRecording, VehicleTrip,
+  Vehicle, VehicleAlert, VehicleDevice, VehicleDeviceAssignment,
+  VehicleDriverAssignment, VehicleLocationPoint, VehicleTrip,
 } from '../../api/types';
 
 const TABS = ['Overview', 'Devices', 'Cameras', 'Trips', 'Alerts'] as const;
@@ -410,135 +410,8 @@ function DevicesTab({ vehicleId, canManage }: { vehicleId: number; canManage: bo
 
 /* --------------------------------------------------------------- cameras */
 
-const CAMERA_TYPES = ['FRONT', 'CABIN', 'REAR', 'SIDE', 'OTHER'];
-
 function CamerasTab({ vehicleId, canManage }: { vehicleId: number; canManage: boolean }) {
-  const toast = useToast();
-  const qc = useQueryClient();
-  const [regOpen, setRegOpen] = useState(false);
-  const [deviceId, setDeviceId] = useState('');
-  const [cameraType, setCameraType] = useState('FRONT');
-  const [cameraName, setCameraName] = useState('');
-
-  const cameras = useQuery({
-    queryKey: ['vehicles', vehicleId, 'cameras'],
-    queryFn: async () => (await api.get<VehicleCamera[]>(`/vehicles/${vehicleId}/cameras`)).data,
-  });
-  const devices = useQuery({
-    enabled: regOpen,
-    queryKey: ['vehicles', vehicleId, 'devices'],
-    queryFn: async () => (await api.get<VehicleDevice[]>(`/vehicles/${vehicleId}/devices`)).data,
-  });
-
-  const register = useMutation({
-    mutationFn: async () =>
-      (await api.post(`/vehicles/${vehicleId}/cameras`, {
-        deviceId: Number(deviceId), cameraType, cameraName: cameraName || undefined,
-      })).data,
-    onSuccess: () => {
-      toast.success('Camera registered');
-      qc.invalidateQueries({ queryKey: ['vehicles', vehicleId, 'cameras'] });
-      setRegOpen(false); setDeviceId(''); setCameraName('');
-    },
-    onError: toast.fromError,
-  });
-
-  return (
-    <Card>
-      <CardContent>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
-          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Cameras</Typography>
-          {canManage && <Button size="small" onClick={() => setRegOpen(true)}>Register camera</Button>}
-        </Stack>
-        <QueryBoundary query={cameras} skeleton={<TableSkeleton cols={3} />}
-          empty={(d) => d.length === 0}
-          emptyState={<EmptyState icon={<VideocamOffOutlinedIcon />} title="No cameras registered"
-            description="Register a camera channel on this vehicle's device to view it here." />}>
-          {(list) => (
-            <Grid container spacing={2}>
-              {list.map((c) => <CameraCard key={c.id} vehicleId={vehicleId} camera={c} />)}
-            </Grid>
-          )}
-        </QueryBoundary>
-      </CardContent>
-
-      <Dialog open={regOpen} onClose={() => setRegOpen(false)} fullWidth maxWidth="xs">
-        <DialogTitle>Register a camera</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
-            <TextField select label="Device" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
-              {(devices.data ?? []).map((d) => (
-                <MenuItem key={d.id} value={d.id}>{d.deviceType} · {d.externalDeviceId}</MenuItem>
-              ))}
-            </TextField>
-            <TextField select label="Camera type" value={cameraType} onChange={(e) => setCameraType(e.target.value)}>
-              {CAMERA_TYPES.map((t) => <MenuItem key={t} value={t}>{t}</MenuItem>)}
-            </TextField>
-            <TextField label="Name (optional)" value={cameraName} onChange={(e) => setCameraName(e.target.value)} />
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setRegOpen(false)}>Cancel</Button>
-          <Button variant="contained" disabled={!deviceId || register.isPending} onClick={() => register.mutate()}>
-            Register
-          </Button>
-        </DialogActions>
-      </Dialog>
-    </Card>
-  );
-}
-
-function CameraCard({ vehicleId, camera }: { vehicleId: number; camera: VehicleCamera }) {
-  const [viewing, setViewing] = useState(false);
-  const live = useQuery({
-    enabled: viewing,
-    queryKey: ['vehicles', vehicleId, 'cameras', camera.id, 'live'],
-    queryFn: async () => (await api.get<LiveStreamInfo>(`/vehicles/${vehicleId}/cameras/${camera.id}/live`)).data,
-  });
-  const recordings = useQuery({
-    enabled: viewing,
-    queryKey: ['vehicles', vehicleId, 'cameras', camera.id, 'recordings'],
-    queryFn: async () => (await api.get<VehicleRecording[]>(`/vehicles/${vehicleId}/cameras/${camera.id}/recordings`)).data,
-  });
-
-  return (
-    <Grid size={{ xs: 12, sm: 6 }}>
-      <Card variant="outlined">
-        <CardContent>
-          <Stack direction="row" justifyContent="space-between" alignItems="center">
-            <Typography variant="body2" sx={{ fontWeight: 700 }}>
-              {camera.cameraName || camera.cameraType}
-            </Typography>
-            <StatusChip status={camera.status} />
-          </Stack>
-          <Button size="small" sx={{ mt: 1 }} onClick={() => setViewing((v) => !v)}>
-            {viewing ? 'Hide' : 'View'}
-          </Button>
-          {viewing && (
-            <Box sx={{ mt: 1.5 }}>
-              {live.isLoading ? (
-                <Typography variant="caption" color="text.secondary">Checking…</Typography>
-              ) : live.data?.available ? (
-                <video src={live.data.url} controls autoPlay muted style={{ width: '100%', borderRadius: 8 }} />
-              ) : (
-                <Box sx={{ p: 2, textAlign: 'center', bgcolor: 'action.hover', borderRadius: 2 }}>
-                  <VideocamOffOutlinedIcon color="disabled" />
-                  <Typography variant="caption" color="text.secondary" display="block">
-                    Camera offline — no live stream available. Connect a camera provider to enable this.
-                  </Typography>
-                </Box>
-              )}
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                {(recordings.data ?? []).length > 0
-                  ? `${recordings.data!.length} recording(s) available`
-                  : 'No recordings available'}
-              </Typography>
-            </Box>
-          )}
-        </CardContent>
-      </Card>
-    </Grid>
-  );
+  return <CameraManagement vehicleId={vehicleId} canManage={canManage} />;
 }
 
 /* ----------------------------------------------------------------- trips */
@@ -627,7 +500,7 @@ function AlertsTab({ vehicleId }: { vehicleId: number }) {
               <TableBody>
                 {list.map((a) => (
                   <TableRow key={a.id} hover>
-                    <TableCell>{a.alertType.replace(/_/g, ' ')}</TableCell>
+                    <TableCell>{alertLabel(a.alertType)}</TableCell>
                     <TableCell>{a.message}</TableCell>
                     <TableCell>{new Date(a.occurredAt).toLocaleString()}</TableCell>
                     <TableCell><StatusChip status={a.status === 'OPEN' ? 'PENDING' : 'ACTIVE'} label={a.status} /></TableCell>

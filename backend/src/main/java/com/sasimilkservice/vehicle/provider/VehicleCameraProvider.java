@@ -24,11 +24,24 @@ public interface VehicleCameraProvider {
 
     Optional<LiveStreamInfo> getLiveStream(String providerCameraId);
 
+    /**
+     * Open a viewing session at the requested quality. The {@code token} is a short-lived credential the media
+     * server checks back with this application on every request, so the URLs returned carry no camera password
+     * and stop working when the session ends. Empty = the camera cannot be streamed right now.
+     */
+    default Optional<StreamOffer> openStream(String providerCameraId, String quality, String token) {
+        return Optional.empty();
+    }
+
     Optional<PlaybackInfo> getPlayback(String providerCameraId, Instant from, Instant to);
 
     List<RecordingSummary> getRecordingList(String providerCameraId, Instant from, Instant to);
 
     record CameraStatus(boolean online, Instant lastSeenAt) {
+    }
+
+    /** {@code url} is the preferred (low-latency) route; {@code fallbackUrl} is used when it cannot connect. */
+    record StreamOffer(String protocol, String url, String fallbackProtocol, String fallbackUrl) {
     }
 
     /** {@code protocol} is whatever the vendor actually speaks — e.g. HLS, WEBRTC, RTSP, PROPRIETARY. */

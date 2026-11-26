@@ -1,0 +1,64 @@
+# =============================================================================
+# MediaMTX — the streaming gateway between the vehicle cameras and the SASI app.
+# Written for MediaMTX 1.x. Option names change a little between releases: check this file against
+# the version you install (https://github.com/bluenviron/mediamtx) before relying on it.
+#
+# Why this shape:
+#   * Cameras are pulled ONLY while someone watches (sourceOnDemand) — nothing streams otherwise.
+#   * Camera passwords live in this file, on the server. The browser never sees them or any permanent camera URL.
+#   * Every viewer request carries a short-lived token that MediaMTX checks with the SASI backend.
+# =============================================================================
+
+logLevel: info
+
+# ---- control API: used by the SASI backend to check whether a camera is reachable.
+# Keep it on a private network. Never publish this port.
+api: yes
+apiAddress: :9997
+
+# ---- who may do what: ask the SASI backend (viewers need a live session token, cameras the publish secret)
+authMethod: http
+authHTTPAddress: http://sasi-backend:8080/api/v1/media/auth
+authHTTPExclude:
+  - action: api        # the control API is protected by the network, not by tokens
+  - action: metrics
+  - action: pprof
+
+# ---- browser delivery
+webrtc: yes
+webrtcAddress: :8889                 # WHEP endpoint the browser connects to (put it behind HTTPS)
+webrtcAllowOrigin: 'https://sasi.example.com'
+webrtcLocalUDPAddress: :8189         # media travels here — open UDP 8189
+webrtcAdditionalHosts: []            # set to the server's public IP / DNS name so browsers can reach it
+# behind strict office or mobile networks WebRTC needs a TURN relay; list it here and in sasi.vehicle.camera.ice-servers
+
+hls: yes                             # fallback when WebRTC cannot connect
+hlsAddress: :8888
+hlsAllowOrigin: 'https://sasi.example.com'
+hlsVariant: lowLatency
+
+rtsp: yes                            # cameras that PUSH to us (4G DVRs behind a SIM card) publish here
+rtspAddress: :8554
+
+# ---- cameras. One path per camera; the path name is the "Camera ID" entered in SASI.
+paths:
+
+  # A camera or DVR we can reach and PULL from. The path is opened only while someone is watching.
+  cam-12:
+    source: rtsp://CAMERA_USER:CAMERA_PASSWORD@203.0.113.10:554/Streaming/Channels/101   # main stream
+    sourceOnDemand: yes
+    sourceOnDemandStartTimeout: 15s
+    sourceOnDemandCloseAfter: 10s
+
+  # Its low-resolution sub-stream. SASI asks for "<id>_sub" when the viewer picks Low quality
+  # (set sasi.vehicle.camera.mediamtx.quality-paths.LOW=_sub). Sub-streams are what keep mobile data low.
+  cam-12_sub:
+    source: rtsp://CAMERA_USER:CAMERA_PASSWORD@203.0.113.10:554/Streaming/Channels/102
+    sourceOnDemand: yes
+    sourceOnDemandStartTimeout: 15s
+    sourceOnDemandCloseAfter: 10s
+
+  # A 4G mobile DVR that PUSHES its stream to us (typical when the vehicle has no public address).
+  # The DVR publishes to rtsp://media.example.com:8554/cam-14 using the publish secret as the password.
+  cam-14:
+    source: publisher

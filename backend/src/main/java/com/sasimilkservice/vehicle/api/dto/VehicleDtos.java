@@ -193,17 +193,32 @@ public final class VehicleDtos {
     // --------------------------------------------------------------- camera
 
     public record RegisterCameraRequest(
-            @Positive long deviceId, @NotNull VehicleCamera.CameraType cameraType,
-            Short cameraChannel, String cameraName, String providerCameraId) {
+            Long deviceId, VehicleCamera.CameraType cameraType,
+            Short cameraChannel, String cameraName, String providerCameraId,
+            String manufacturer, String model, String serialNumber,
+            VehicleCamera.StreamProtocol streamProtocol, String resolution, VehicleCamera.VideoCodec videoCodec,
+            java.time.LocalDate installedOn, VehicleCamera.Status status) {
+
+        public com.sasimilkservice.vehicle.service.VehicleCameraService.CameraInput toInput() {
+            return new com.sasimilkservice.vehicle.service.VehicleCameraService.CameraInput(deviceId, cameraType,
+                    cameraChannel, cameraName, providerCameraId, manufacturer, model, serialNumber, streamProtocol,
+                    resolution, videoCodec, installedOn, status);
+        }
     }
 
     public record CameraResponse(
             Long id, Long vehicleId, Long deviceId, String cameraType, Short cameraChannel, String cameraName,
-            String status) {
+            String status, String providerCameraId, String manufacturer, String model, String serialNumber,
+            String streamProtocol, String resolution, String videoCodec, java.time.LocalDate installedOn,
+            String connectivity, Instant lastHeartbeatAt, Instant lastStatusChangeAt) {
 
         public static CameraResponse from(VehicleCamera c) {
             return new CameraResponse(c.getId(), c.getVehicleId(), c.getDeviceId(), c.getCameraType().name(),
-                    c.getCameraChannel(), c.getCameraName(), c.getStatus().name());
+                    c.getCameraChannel(), c.getCameraName(), c.getStatus().name(), c.getProviderCameraId(),
+                    c.getManufacturer(), c.getModel(), c.getSerialNumber(),
+                    c.getStreamProtocol() == null ? null : c.getStreamProtocol().name(), c.getResolution(),
+                    c.getVideoCodec() == null ? null : c.getVideoCodec().name(), c.getInstalledOn(),
+                    c.getConnectivity().name(), c.getLastHeartbeatAt(), c.getLastStatusChangeAt());
         }
     }
 
