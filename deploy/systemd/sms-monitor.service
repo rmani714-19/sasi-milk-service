@@ -1,0 +1,8 @@
+[Unit]
+Description=Health, disk, certificate and backup checks
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@SMS@/deploy/monitor.sh

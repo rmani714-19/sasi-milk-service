@@ -7,8 +7,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) and
 [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
 
-**Database:** the PostgreSQL setup is its own project in [`database/`](database/README.md) — Docker server,
-first-time creation of roles / tables / indexes, and a verified daily backup with restore.
+**Database:** [`database/`](database/README.md) holds the migrations, the first-start setup and the backup tools.
 
 ## Status
 
@@ -22,7 +21,7 @@ first-time creation of roles / tables / indexes, and a verified daily backup wit
 | Modules: payout, notification, report, vehicle | done — payout provider abstraction + webhook + retry; notification queue + templates + channels; CSV reports; vehicle GPS stub |
 | **Backend** | **all 17 modules implemented** |
 | Frontend (React + TS + MUI PWA) | done — all screens wired, offline collection queue |
-| Docker, CI, AWS | not started |
+| Docker, CI/CD | done: one `docker-compose.yml`, `./sms`, GitHub Actions for dev and production ([docs/CICD.md](docs/CICD.md)) |
 
 ## Run locally
 
@@ -81,3 +80,17 @@ rate_per_litre = (FAT% + SNF%) * ts_value / 100
 optional per-`REGION` overrides). Incentive is a flat ₹/L, common + individual,
 capped at `center.incentive_max_per_litre` (₹2). Deductions are fixed amounts.
 Settlement rounding is banker's rounding to the whole rupee.
+
+## Production deployment
+
+One computer (Ubuntu), static public IP, HTTPS. Everything is in the project root:
+
+```
+docker-compose.yml   db, migrate, backend, web, backup
+docker-compose.dev.yml   dev computer only: database + API on 127.0.0.1 (SMS_ENV=dev)
+.env.example         all settings (copy to .env, or run ./sms init)
+sms                  everyday commands (./sms help)
+install.sh           sudo ./install.sh --ip <address>
+```
+
+Steps and details: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Build, test and deploy for dev and production: [docs/CICD.md](docs/CICD.md).

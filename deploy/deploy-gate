@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# =============================================================================
+# The only thing the CI SSH key can run (forced command in authorized_keys). server-setup.sh installs a
+# root-owned copy as /usr/local/sbin/sms-deploy-gate with @SMS@ replaced by the project folder.
+#
+#   ssh sms-deploy@server "deploy <40-hex commit>"  < stdin: registry user, registry token, bundle.tar.gz
+#   ssh sms-deploy@server "status"
+# =============================================================================
+set -euo pipefail
+umask 022
+SMS_HOME="@SMS@"
+read -r verb arg extra <<<"${SSH_ORIGINAL_COMMAND:-}" || true
+
+case "$verb" in
+  status)
+    exec "$SMS_HOME/sms" status
+    ;;
+  deploy)
+    [ -z "${extra:-}" ] && [[ "${arg:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: deploy <commit sha>" >&2; exit 2; }
+    IFS= read -r registry_user
+    IFS= read -r registry_token
+    # tar refuses absolute paths and ".." entries by default
+    tar -xzf - -C "$SMS_HOME" --no-same-owner
+    [ -f "$SMS_HOME/docker-compose.yml" ] && [ -x "$SMS_HOME/sms" ] || { echo "incomplete bundle" >&2; exit 1; }
+
+    # the registry login lives only for this deployment
+    DOCKER_CONFIG="$(mktemp -d)"; export DOCKER_CONFIG
+    trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+    printf '%s' "$registry_token" | docker login ghcr.io -u "$registry_user" --password-stdin >/dev/null
+    # the server's .env says where the images are (REGISTRY=ghcr.io/<owner>)
+    "$SMS_HOME/sms" update --pull --tag "$arg"
+    ;;
+  *)
+    echo "only 'deploy <sha>' and 'status' are allowed" >&2
+    exit 2
+    ;;
+esac

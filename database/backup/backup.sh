@@ -42,8 +42,8 @@ pg_dump --dbname="$DB_NAME" --format=custom --compress=6 --no-owner --no-privile
 # 1) the file must be readable by pg_restore and contain the data we expect
 [ -s "$tmp" ] || fail "dump file is empty"
 toc="$(pg_restore --list "$tmp")" || fail "pg_restore cannot read the dump"
-echo "$toc" | grep -q "TABLE DATA public milk_collections" || fail "dump has no milk_collections data section"
-echo "$toc" | grep -q "TABLE DATA public settlements"     || fail "dump has no settlements data section"
+grep -q "TABLE DATA public milk_collections" <<<"$toc" || fail "dump has no milk_collections data section"
+grep -q "TABLE DATA public settlements"     <<<"$toc" || fail "dump has no settlements data section"
 
 # 2) keep it
 dest="${BACKUP_DIR}/daily/${name}"

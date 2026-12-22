@@ -1,0 +1,8 @@
+[Unit]
+Description=Copy database backups off the server
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@SMS@/deploy/offsite.sh

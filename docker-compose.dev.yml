@@ -1,0 +1,21 @@
+# =============================================================================
+# DEVELOPMENT additions to docker-compose.yml. Loaded by ./sms only when .env has SMS_ENV=dev.
+# Production never loads this file: there the database and the API stay closed.
+#
+#   database  127.0.0.1:${DB_PORT:-5433}      for pgAdmin / DBeaver on the same computer
+#   backend   127.0.0.1:${BACKEND_PORT:-8080}  direct API calls + Swagger (/swagger-ui.html)
+# Both ports listen on 127.0.0.1 only: not reachable from the network.
+# =============================================================================
+services:
+  db:
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    # a published port needs a network that is not "internal"
+    networks: [data, web]
+
+  backend:
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    environment:
+      SPRINGDOC_API_DOCS_ENABLED: "true"
+      SPRINGDOC_SWAGGER_UI_ENABLED: "true"

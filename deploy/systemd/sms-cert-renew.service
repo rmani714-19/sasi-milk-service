@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew the HTTPS certificate
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@SMS@/sms cert renew

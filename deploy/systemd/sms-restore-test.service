@@ -1,0 +1,8 @@
+[Unit]
+Description=Prove the newest backup restores
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@SMS@/sms restore-test

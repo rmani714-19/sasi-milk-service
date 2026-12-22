@@ -54,7 +54,8 @@ fi
 q() { psql -X -v ON_ERROR_STOP=1 -At --dbname postgres "$@"; }
 
 echo "[restore] preparing database ${target}"
-if q -c "select 1 from pg_database where datname = '${target}'" | grep -q 1; then
+exists="$(q -c "select 1 from pg_database where datname = '${target}'")"
+if grep -q 1 <<<"$exists"; then
   $live || { echo "database ${target} already exists — pick another name" >&2; exit 1; }
   q -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = '${target}' and pid <> pg_backend_pid()" > /dev/null
   q -c "drop database \"${target}\""

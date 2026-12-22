@@ -33,3 +33,12 @@ node_modules/
 frontend/dist/
 frontend/.vite/
 *.tsbuildinfo
+
+# source package for installing on another computer
+sms-install.tar.gz
+
+# server working files (created next to docker-compose.yml on the computer that runs it)
+/backups/
+/logs/
+/offsite/
+/.release

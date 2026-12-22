@@ -1,0 +1,487 @@
+#!/usr/bin/env bash
+# =============================================================================
+# sms: everyday operations of the server.   Run ./sms help
+# Lives next to docker-compose.yml and .env. Written for bash 3.2+ so it can also be tried on a laptop.
+# =============================================================================
+set -euo pipefail
+
+# the real folder of this script, also when it is started through the /usr/local/bin/sms link
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd -P)"
+cd "$HERE"
+ENV_FILE="$HERE/.env"
+STATE="$HERE/.release"          # current=<tag> and previous=<tag> of the images in use
+LOG="$HERE/logs/deployments.log"
+
+die()  { echo "sms: $*" >&2; exit 1; }
+note() { echo "[sms] $*"; }
+
+# value of a setting from .env (not sourced: passwords are data, never code)
+setting() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 || true; }
+state()   { sed -n "s/^$1=//p" "$STATE" 2>/dev/null | tail -1 || true; }
+
+# prod = docker-compose.yml alone. dev (SMS_ENV=dev in .env) = plus docker-compose.dev.yml, which opens the
+# database and the API on 127.0.0.1 only.
+compose() {
+  [ -f "$ENV_FILE" ] || die "no .env file here: run  ./sms init --ip <address>"
+  local files=(-f docker-compose.yml)
+  if [ "$(setting SMS_ENV)" = "dev" ]; then files+=(-f docker-compose.dev.yml); fi
+  IMAGE_TAG="${IMAGE_TAG:-$(state current)}" docker compose --project-directory "$HERE" "${files[@]}" "$@"
+}
+
+backup_dir() {
+  local d; d="$(setting BACKUP_PATH)"; d="${d:-./backups}"
+  case "$d" in /*) echo "$d" ;; *) echo "$HERE/${d#./}" ;; esac
+}
+
+# ---------------------------------------------------------------- settings
+cmd_init() {
+  local ip="" email="" http="" https="" env="prod"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --env) env="$2"; shift 2 ;;
+      --ip) ip="$2"; shift 2 ;;
+      --email) email="$2"; shift 2 ;;
+      --http-port) http="$2"; shift 2 ;;
+      --https-port) https="$2"; shift 2 ;;
+      *) die "unknown option $1" ;;
+    esac
+  done
+  [ ! -e "$ENV_FILE" ] || die "$ENV_FILE already exists: edit it by hand; secrets are never overwritten"
+  case "$env" in dev|prod) ;; *) die "--env must be dev or prod" ;; esac
+  [ -n "$ip" ] || die "usage: ./sms init --ip <static public IP, or this computer's network IP> [--email you@example.com] [--env dev|prod]"
+  [ -f "$HERE/.env.example" ] || die ".env.example not found"
+  umask 077
+  local pg own app bak jwt key
+  pg="$(openssl rand -hex 24)"; own="$(openssl rand -hex 24)"; app="$(openssl rand -hex 24)"
+  bak="$(openssl rand -hex 24)"; jwt="$(openssl rand -hex 48)"; key="$(openssl rand -base64 32)"
+  sed -e "s|^SMS_ENV=.*|SMS_ENV=$env|" -e "s|^PUBLIC_IP=.*|PUBLIC_IP=$ip|" -e "s|^LETSENCRYPT_EMAIL=.*|LETSENCRYPT_EMAIL=$email|" \
+      -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$pg|" -e "s|^DB_OWNER_PASSWORD=.*|DB_OWNER_PASSWORD=$own|" \
+      -e "s|^DB_APP_PASSWORD=.*|DB_APP_PASSWORD=$app|" -e "s|^DB_BACKUP_PASSWORD=.*|DB_BACKUP_PASSWORD=$bak|" \
+      -e "s|^JWT_SECRET=.*|JWT_SECRET=$jwt|" -e "s|^FIELD_ENCRYPTION_KEY=.*|FIELD_ENCRYPTION_KEY=$key|" \
+      ${http:+-e "s|^HTTP_PORT=.*|HTTP_PORT=$http|"} ${https:+-e "s|^HTTPS_PORT=.*|HTTPS_PORT=$https|"} \
+      "$HERE/.env.example" > "$ENV_FILE"
+  if [ "$(id -u)" = "0" ] && id sms-deploy >/dev/null 2>&1; then
+    chown root:sms-deploy "$ENV_FILE"; chmod 640 "$ENV_FILE"     # the deploy user may read it, not change it
+  else
+    chmod 600 "$ENV_FILE"
+  fi
+  note "wrote $ENV_FILE"
+  note "COPY FIELD_ENCRYPTION_KEY from that file into a password manager now: without it a restored backup cannot show Aadhaar numbers"
+}
+
+# ---------------------------------------------------------------- database helpers
+# stdin: SQL. Arguments become SMS_1.. inside the container, so passwords never appear on a command line.
+db_sql() {
+  local n=$# i=1 reads=""
+  while [ $i -le $n ]; do reads="$reads IFS= read -r SMS_$i; export SMS_$i;"; i=$((i+1)); done
+  { [ $n -gt 0 ] && printf '%s\n' "$@"; cat; } | compose exec -T db sh -c \
+    "$reads exec psql -X -q -At -v ON_ERROR_STOP=1 -U postgres -d \"\$DB_NAME\" -f -"
+}
+
+cmd_migrate() { compose run --rm -T migrate </dev/null; }
+
+cmd_verify() {
+  compose exec -T db sh -c 'psql -X -U postgres -d "$DB_NAME" -v app="$DB_APP_USER" -v bak="$DB_BACKUP_USER"' \
+    < "$HERE/database/scripts/verify.sql"
+}
+
+# the database starts with a known admin password; the app must never be reachable with it
+cmd_secure_admin() {
+  local out
+  out="$(db_sql <<'SQL'
+with seeded as (
+  select id, regexp_replace(password_hash, '^\$2y\$', '$2a$') as h from users where status = 'ACTIVE'
+)
+update users u set status = 'INACTIVE', updated_at = now()
+  from seeded s
+ where u.id = s.id and crypt('admin123', s.h) = s.h
+returning u.username;
+SQL
+)"
+  if [ -n "$out" ]; then
+    note "login '$out' still had the factory password and has been switched off."
+    note "set a real one with: ./sms user password $out"
+  fi
+}
+
+# ---------------------------------------------------------------- start, update, roll back
+cmd_up() {
+  compose up -d --wait db
+  cmd_migrate
+  cmd_secure_admin
+  compose up -d --remove-orphans
+}
+
+# succeeds when everything answers; otherwise prints the first thing that does not
+cmd_health() {
+  local wait="${1:-180}" t=0 svc state
+  for svc in db backend web; do
+    while :; do
+      state="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \
+               "$(compose ps -q "$svc" 2>/dev/null)" 2>/dev/null || echo missing)"
+      [ "$state" = "healthy" ] && break
+      [ $t -ge "$wait" ] && { echo "unhealthy: $svc is $state"; return 1; }
+      sleep 3; t=$((t+3))
+    done
+  done
+  grep -q '"status":"UP"' <<<"$(compose exec -T web wget -qO- http://backend:8080/actuator/health </dev/null)" \
+    || { echo "unhealthy: backend or database is not UP"; return 1; }
+  compose exec -T db sh -c 'psql -X -At -U postgres -d "$DB_NAME" -c "select count(*) from users"' </dev/null >/dev/null \
+    || { echo "unhealthy: database query failed"; return 1; }
+  if compose exec -T web test -f /etc/nginx/conf.d/https.conf </dev/null; then
+    local port code; port="$(setting HTTPS_PORT)"; port="${port:-443}"
+    curl -fsSk "https://127.0.0.1:${port}/healthz" >/dev/null || { echo "unhealthy: HTTPS /healthz"; return 1; }
+    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:${port}/api/v1/producers")"
+    [ "$code" = "401" ] || { echo "unhealthy: API through nginx answered $code, expected 401"; return 1; }
+  fi
+  echo "healthy"
+}
+
+record() { mkdir -p "$HERE/logs"; echo "$(date '+%F %T %z') $*" | tee -a "$LOG"; }
+notify() {
+  local url; url="$(setting ALERT_WEBHOOK_URL)"
+  [ -n "$url" ] && curl -fsS -m 10 -H 'Content-Type: application/json' -d "{\"text\":\"SMS server: $*\"}" "$url" >/dev/null 2>&1 || true
+}
+fail() { record "$*"; notify "$*"; exit 1; }
+
+write_state() { printf 'current=%s\nprevious=%s\n' "$1" "$2" > "$STATE"; }
+
+# sms update [--pull] [--tag <tag>]
+#   Builds the images from this folder (or with --pull: downloads them from the registry), then
+#   backs up -> migrates -> replaces the containers -> checks. If the check fails it returns to the previous images.
+#   Migrations are never reversed (they must stay backward compatible) and volumes are never removed.
+cmd_update() {
+  local pull="" tag="" old
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pull) pull=1 ;;
+      --tag) tag="$2"; shift ;;
+      *) die "usage: ./sms update [--pull] [--tag <tag>]" ;;
+    esac
+    shift
+  done
+  tag="${tag:-$(date +%Y%m%d-%H%M%S)}"
+  old="$(state current)"
+  mkdir -p "$HERE/logs"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$HERE/logs/.update.lock"
+    flock -n 9 || die "another update is running"
+  fi
+  record "update $tag started (previous: ${old:-none})"
+
+  export IMAGE_TAG="$tag"
+  if [ -n "$pull" ]; then
+    compose pull --quiet backend web backup </dev/null || fail "update $tag FAILED: images could not be downloaded; nothing changed"
+  else
+    compose build --quiet backend web backup </dev/null || fail "update $tag FAILED: the build failed; nothing changed"
+  fi
+
+  if [ -n "$old" ] && [ -n "$(IMAGE_TAG="$old" compose ps -q --status running backup </dev/null)" ]; then
+    IMAGE_TAG="$old" cmd_backup || fail "update $tag FAILED: the backup before the update failed; nothing changed"
+  fi
+
+  compose up -d --wait db || fail "update $tag FAILED: the database did not start"
+  cmd_migrate || fail "update $tag FAILED: the migration failed; the running application was not replaced"
+  cmd_secure_admin
+
+  if compose up -d --remove-orphans && cmd_health "${HEALTH_WAIT:-180}"; then
+    write_state "$tag" "$old"
+    record "update $tag succeeded"
+    notify "update $tag succeeded"
+  else
+    record "update $tag FAILED the health check"
+    compose logs --tail 60 backend web </dev/null 2>&1 | tail -100 >> "$LOG" || true
+    [ -n "$old" ] || fail "first start of $tag failed"
+    export IMAGE_TAG="$old"
+    if compose up -d --remove-orphans && cmd_health; then
+      fail "update $tag failed; went back to $old successfully"
+    fi
+    fail "update $tag AND the return to $old failed: the application needs attention"
+  fi
+
+  # remove the images of older versions: only the current and the previous one are kept
+  local keep=" $tag ${old:-none} "
+  docker image ls --format '{{.Repository}}:{{.Tag}}' \
+    | grep -E "/sms-(backend|web|backup):" | grep -v ":latest\$" \
+    | while read -r img; do
+        case "$keep" in *" ${img##*:} "*) ;; *) docker image rm "$img" >/dev/null 2>&1 || true ;; esac
+      done
+}
+
+cmd_rollback() {
+  local cur prev; cur="$(state current)"; prev="$(state previous)"
+  [ -n "$prev" ] || die "there is no previous version"
+  record "manual rollback $cur -> $prev"
+  export IMAGE_TAG="$prev"
+  compose up -d --remove-orphans
+  cmd_health || fail "rollback to $prev FAILED"
+  write_state "$prev" "$cur"
+  record "rollback succeeded"; notify "rolled back to $prev"
+}
+
+cmd_status() {
+  echo "environment : $(setting SMS_ENV)"
+  echo "version     : $(state current)"
+  compose ps --format 'table {{.Service}}\t{{.Status}}'
+  cmd_cert status
+  echo "last backup : $(cat "$(backup_dir)/last_success" 2>/dev/null || echo 'none recorded (or run with sudo)')"
+}
+
+# ---------------------------------------------------------------- users (at most two can sign in)
+MAX_USERS="${SMS_MAX_USERS:-2}"
+
+read_password() {
+  local p1 p2
+  if [ -t 0 ]; then
+    read -r -s -p "New password (12+ characters): " p1; echo >&2
+    read -r -s -p "Repeat it: " p2; echo >&2
+  else
+    IFS= read -r p1; p2="$p1"
+  fi
+  [ "$p1" = "$p2" ] || die "the two passwords differ"
+  [ ${#p1} -ge 12 ] || die "use at least 12 characters"
+  [ "$p1" != "$1" ] || die "the password must not be the username"
+  PASSWORD="$p1"
+}
+
+cmd_user() {
+  local action="${1:-list}"; shift || true
+  case "$action" in
+    list)
+      db_sql <<'SQL'
+select u.username || '  ' || u.status || '  ' || coalesce(string_agg(r.code, ','), '-') || '  last login: ' || coalesce(u.last_login_at::text, 'never')
+  from users u left join user_roles ur on ur.user_id = u.id left join roles r on r.id = ur.role_id
+ group by u.id order by u.id;
+SQL
+      ;;
+    add|password)
+      local name="${1:-}" role="ADMIN" full="" out
+      [ -n "$name" ] || die "usage: ./sms user $action <username> [--name \"Full Name\"] [--role ADMIN]"
+      shift
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --name) full="$2"; shift 2 ;;
+          --role) role="$2"; shift 2 ;;
+          *) die "unknown option $1" ;;
+        esac
+      done
+      [[ "$name" =~ ^[A-Za-z0-9._-]{3,40}$ ]] || die "username: 3-40 letters, digits, . _ -"
+      read_password "$name"
+      if [ "$action" = "add" ]; then
+        out="$(db_sql "$name" "${full:-$name}" "$PASSWORD" "$role" "$MAX_USERS" <<'SQL'
+\getenv u SMS_1
+\getenv n SMS_2
+\getenv p SMS_3
+\getenv role SMS_4
+\getenv max SMS_5
+begin;
+select case
+         when exists (select 1 from users where lower(username) = lower(:'u')) then 'exists'
+         when (select count(*) from users where status = 'ACTIVE') >= :'max'::int then 'full'
+         when not exists (select 1 from roles where code = :'role') then 'norole'
+         else 'ok' end as verdict \gset
+select (:'verdict' = 'ok') as ok \gset
+\if :ok
+  insert into users (username, full_name, password_hash, status, must_change_password)
+  values (:'u', :'n', crypt(:'p', gen_salt('bf', 10)), 'ACTIVE', false);
+  insert into user_roles (user_id, role_id)
+  select u.id, r.id from users u, roles r where u.username = :'u' and r.code = :'role';
+\endif
+commit;
+select :'verdict';
+SQL
+)"
+      else
+        out="$(db_sql "$name" "$PASSWORD" "$MAX_USERS" <<'SQL'
+\getenv u SMS_1
+\getenv p SMS_2
+\getenv max SMS_3
+begin;
+select case
+         when not exists (select 1 from users where lower(username) = lower(:'u')) then 'missing'
+         when (select count(*) from users where status = 'ACTIVE' and lower(username) <> lower(:'u')) >= :'max'::int then 'full'
+         else 'ok' end as verdict \gset
+select (:'verdict' = 'ok') as ok \gset
+\if :ok
+  update users set password_hash = crypt(:'p', gen_salt('bf', 10)), status = 'ACTIVE', must_change_password = false,
+         failed_login_attempts = 0, password_changed_at = now(), updated_at = now()
+   where lower(username) = lower(:'u');
+  update refresh_tokens set revoked_at = now()
+   where revoked_at is null and user_id = (select id from users where lower(username) = lower(:'u'));
+\endif
+commit;
+select :'verdict';
+SQL
+)"
+      fi
+      case "$out" in
+        ok) note "done: $name can sign in" ;;
+        exists) die "user $name already exists: use  ./sms user password $name" ;;
+        missing) die "no user called $name" ;;
+        full) die "already $MAX_USERS people can sign in: disable one first  ./sms user disable <name>" ;;
+        norole) die "no role called $role" ;;
+        *) die "unexpected answer: $out" ;;
+      esac
+      ;;
+    disable)
+      local name="${1:-}"; [ -n "$name" ] || die "usage: ./sms user disable <username>"
+      db_sql "$name" <<'SQL'
+\getenv u SMS_1
+update users set status = 'INACTIVE', updated_at = now() where lower(username) = lower(:'u') returning username || ' disabled';
+update refresh_tokens set revoked_at = now()
+ where revoked_at is null and user_id = (select id from users where lower(username) = lower(:'u'));
+SQL
+      ;;
+    *) die "./sms user list | add <name> | password <name> | disable <name>" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- HTTPS certificate for the IP address
+certbot_run() { compose run --rm -T certbot "$@" </dev/null; }
+
+# copy the certificate to where the unprivileged nginx can read it; prints "changed" if it did
+publish_cert() {
+  compose run --rm -T --entrypoint sh certbot -c '
+    set -e
+    src=/etc/letsencrypt/live/sms
+    [ -s $src/fullchain.pem ] || exit 0
+    cmp -s $src/fullchain.pem /tls/fullchain.pem && exit 0
+    cp -f -L $src/fullchain.pem /tls/fullchain.pem
+    cp -f -L $src/privkey.pem /tls/privkey.pem
+    chown 101:101 /tls/fullchain.pem /tls/privkey.pem
+    chmod 440 /tls/privkey.pem
+    echo changed' </dev/null
+}
+
+cmd_cert() {
+  local action="${1:-status}"
+  case "$action" in
+    issue|test)
+      local ip email contact dry=""
+      ip="$(setting PUBLIC_IP)"; [ -n "$ip" ] || die "PUBLIC_IP is empty in $ENV_FILE"
+      email="$(setting LETSENCRYPT_EMAIL)"
+      if [ -n "$email" ]; then contact="--email $email"; else contact="--register-unsafely-without-email"; fi
+      [ "$action" = "test" ] && dry="--dry-run"
+      compose up -d web
+      # shellcheck disable=SC2086
+      certbot_run certonly --non-interactive --agree-tos $contact $dry \
+        --required-profile shortlived --webroot --webroot-path /var/www/acme \
+        --cert-name sms --ip-address "$ip"
+      if [ "$action" = "issue" ]; then
+        publish_cert >/dev/null
+        compose up -d --force-recreate web
+        note "certificate installed: https://$ip"
+      else
+        note "test run succeeded (nothing was installed). Now run: ./sms cert issue"
+      fi
+      ;;
+    self-signed)
+      # temporary, for trying the app on a local network before the public IP works; browsers will warn
+      local ip="${2:-$(setting PUBLIC_IP)}"
+      [ -n "$ip" ] || die "usage: ./sms cert self-signed <this computer's IP>"
+      compose run --rm -T -e SMS_IP="$ip" --entrypoint sh certbot -c '
+        set -e
+        openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=sms.local \
+          -addext "subjectAltName=IP:$SMS_IP,IP:127.0.0.1,DNS:localhost" \
+          -keyout /tmp/key.pem -out /tmp/cert.pem 2>/dev/null
+        cp -f /tmp/cert.pem /tls/fullchain.pem
+        cp -f /tmp/key.pem /tls/privkey.pem
+        chown 101:101 /tls/fullchain.pem /tls/privkey.pem
+        chmod 440 /tls/privkey.pem' </dev/null
+      compose up -d --force-recreate web
+      note "temporary certificate installed for https://$ip (the browser will warn: that is expected)"
+      ;;
+    renew)
+      certbot_run renew --non-interactive --quiet
+      if [ "$(publish_cert)" = "changed" ]; then
+        compose exec -T web nginx -s reload </dev/null
+        note "certificate renewed and nginx reloaded"
+      fi
+      ;;
+    status)
+      local end
+      end="$(compose exec -T web cat /etc/nginx/tls/fullchain.pem </dev/null 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+      if [ -n "$end" ]; then echo "certificate : valid until $end"; else echo "certificate : none yet"; fi
+      ;;
+    *) die "./sms cert test | issue | renew | status | self-signed <ip>" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- backups
+cmd_backup()  { compose exec -T backup /usr/local/bin/backup.sh </dev/null; }
+cmd_backups() { compose exec -T backup /usr/local/bin/status.sh </dev/null; }
+
+# sms restore <file under the backup folder> [--replace-live]
+cmd_restore() {
+  local file="${1:-}" live="${2:-}"
+  [ -n "$file" ] || die "usage: ./sms restore <file in the backup folder, e.g. daily/x.dump> [--replace-live]"
+  if [ "$live" != "--replace-live" ]; then
+    compose run --rm -T tools restore.sh "/backups/$file" </dev/null
+    return
+  fi
+  echo "This REPLACES the live database with $file. A backup of the current one is taken first."
+  local typed; read -r -p "Type REPLACE to continue: " typed
+  [ "$typed" = "REPLACE" ] || die "nothing changed"
+  cmd_backup
+  compose stop backend
+  compose run --rm -T -e RESTORE_CONFIRM=yes tools restore.sh "/backups/$file" --replace-live </dev/null
+  cmd_up
+  cmd_health
+}
+
+# proves a backup can be restored: into a scratch database, which is dropped again. Live data is not touched.
+cmd_restore_test() {
+  local db="sms_restore_test" log
+  compose exec -T db psql -X -q -U postgres -d postgres -c "drop database if exists $db" </dev/null
+  if ! log="$(compose run --rm -T tools restore.sh /backups/latest.dump "$db" </dev/null 2>&1)"; then
+    printf '%s\n' "$log"
+    echo "restore test FAILED" >> "$(backup_dir)/last_failure"
+    die "the newest backup could not be restored"
+  fi
+  printf '%s\n' "$log" | tail -5
+  compose exec -T db psql -X -q -U postgres -d postgres -c "drop database $db" </dev/null
+  mkdir -p "$HERE/logs"; date -u +%FT%TZ > "$HERE/logs/restore_test.last_success"
+  note "restore test passed"
+}
+
+usage() {
+  cat <<'TXT'
+./sms init --ip <ip> [--env dev|prod] [--email e]   create .env with new random secrets (once)
+./sms up | down | status | health    start / stop / see how it is
+./sms update [--pull]                build the new version, back up, migrate, replace, check; goes back by itself if it fails
+./sms rollback                       go back to the previous version
+./sms logs [service]                 follow the logs (db, backend, web, backup)
+./sms user list|add|password|disable <name>
+./sms cert test|issue|renew|status   HTTPS certificate for the public IP
+./sms cert self-signed <ip>          temporary certificate for a local network
+./sms backup | backups               back up now / list
+./sms restore <file> [--replace-live]
+./sms restore-test                   prove the newest backup restores
+./sms verify | psql                  database report / open a database shell
+TXT
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  init) cmd_init "$@" ;;
+  up) cmd_up ;;
+  down) compose down ;;          # never adds -v: the data volumes stay
+  update) cmd_update "$@" ;;
+  rollback) cmd_rollback ;;
+  migrate) cmd_migrate ;;
+  secure-admin) cmd_secure_admin ;;
+  health) cmd_health "${1:-180}" ;;
+  status) cmd_status ;;
+  logs) compose logs -f --tail 200 "$@" ;;
+  user) cmd_user "$@" ;;
+  cert) cmd_cert "$@" ;;
+  backup) cmd_backup ;;
+  backups) cmd_backups ;;
+  restore) cmd_restore "$@" ;;
+  restore-test) cmd_restore_test ;;
+  verify) cmd_verify ;;
+  psql) compose exec db sh -c 'exec psql -U postgres -d "$DB_NAME"' ;;
+  compose) compose "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac
