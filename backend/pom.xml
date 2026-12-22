@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.3.5</version>
+        <version>3.3.13</version>
         <relativePath/>
     </parent>
 
@@ -21,6 +21,13 @@
         <java.version>21</java.version>
         <jjwt.version>0.12.6</jjwt.version>
         <springdoc.version>2.6.0</springdoc.version>
+        <!-- security patches newer than what Spring Boot 3.3 manages; drop these when moving to a newer Boot -->
+        <tomcat.version>10.1.63</tomcat.version>
+        <jackson-bom.version>2.18.11</jackson-bom.version>
+        <postgresql.version>42.7.15</postgresql.version>
+        <spring-security.version>6.3.10</spring-security.version>
+        <!-- test only: older Testcontainers cannot talk to Docker Engine 29 and silently skips the database tests -->
+        <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 
     <dependencies>
