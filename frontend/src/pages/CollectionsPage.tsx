@@ -25,7 +25,7 @@ import ListAltOutlinedIcon from '@mui/icons-material/ListAltOutlined';
 import { format as formatDate, subDays } from 'date-fns';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { litres as fmtL, money, rate as fmtRate } from '../lib/format';
+import { clock, litres as fmtL, money, rate as fmtRate } from '../lib/format';
 import { useAuth } from '../lib/auth';
 import { PageHeader } from '../components/PageHeader';
 import { StatusChip } from '../components/StatusChip';
@@ -260,6 +260,7 @@ export function CollectionsPage() {
                     <TableRow>
                       <TableCell>Date</TableCell>
                       <TableCell>Shift</TableCell>
+                      <TableCell>Time</TableCell>
                       <TableCell>Collection no</TableCell>
                       <TableCell>Producer no</TableCell>
                       <TableCell>Producer</TableCell>
@@ -277,6 +278,7 @@ export function CollectionsPage() {
                       <TableRow key={c.id} hover>
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>{c.collectionDate}</TableCell>
                         <TableCell>{c.shift === 'MORNING' ? 'Morning' : 'Evening'}</TableCell>
+                        <TableCell>{clock(c.recordedAt)}</TableCell>
                         <TableCell sx={{ fontFamily: 'monospace', fontSize: 12, whiteSpace: 'nowrap' }}>{c.collectionNumber}</TableCell>
                         <TableCell sx={{ fontWeight: 600 }}>{c.producerNumber ?? `#${c.producerId}`}</TableCell>
                         <TableCell>{c.producerName ?? '—'}</TableCell>

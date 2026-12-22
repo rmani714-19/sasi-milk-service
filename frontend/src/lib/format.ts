@@ -13,6 +13,12 @@ export const rate = (v: number | string | null | undefined): string => {
   return `₹${(n || 0).toFixed(4)}`;
 };
 
+/** Clock time a pour was recorded, e.g. 06:55. */
+export const clock = (iso: string | null | undefined): string =>
+  iso
+    ? new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' })
+    : '—';
+
 export const today = (): string => new Date().toISOString().slice(0, 10);
 
 export const uuid = (): string =>

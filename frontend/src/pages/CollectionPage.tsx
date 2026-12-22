@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
@@ -50,7 +51,7 @@ import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { format as formatDate, parseISO, addDays, isSameDay } from 'date-fns';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { litres as fmtL, money, rate as fmtRate, today, uuid } from '../lib/format';
+import { clock, litres as fmtL, money, rate as fmtRate, today, uuid } from '../lib/format';
 import { queueCollection } from '../lib/offline';
 import { useRegions } from '../api/common';
 import { regionShort } from '../lib/region';
@@ -144,8 +145,19 @@ export function CollectionPage() {
 
   const recent = useQuery({
     queryKey: ['collections', { date }],
-    queryFn: async () =>
-      (await api.get<Page<Collection>>('/collections', { params: { date, size: 300 } })).data,
+    // every entry of the day: the totals and the pour count below must not stop at one page
+    queryFn: async () => {
+      const content: Collection[] = [];
+      let page = 0;
+      let totalPages = 1;
+      while (page < totalPages) {
+        const { data } = await api.get<Page<Collection>>('/collections', { params: { date, page, size: 500 } });
+        content.push(...data.content);
+        totalPages = data.totalPages;
+        page++;
+      }
+      return { content };
+    },
   });
 
   const print = (c: Collection) => {
@@ -352,10 +364,25 @@ export function CollectionPage() {
 
   // --- day / shift figures ---
   const rows = recent.data?.content ?? [];
-  const shiftRows = rows.filter((c) => c.shift === shift);
+  const shiftRows = rows.filter((c) => c.shift === shift && c.status !== 'VOID');
   const collectedProducers = new Set(shiftRows.map((c) => c.producerId)).size;
   const shiftLitres = shiftRows.reduce((s, c) => s + Number(c.litres), 0);
   const expected = producerTotal.data ?? 0;
+
+  // a producer may pour several times in a shift: show what is already recorded (never blocks)
+  const earlierPours = producer
+    ? shiftRows.filter((c) => c.producerId === producer.id).sort((a, b) => a.collectionNumber.localeCompare(b.collectionNumber))
+    : [];
+  const earlierLitres = earlierPours.reduce((s, c) => s + Number(c.litres), 0);
+
+  const untestedWithTarget = qualityTarget
+    ? rows.filter(
+        (c) =>
+          c.producerId === qualityTarget.producerId &&
+          c.shift === qualityTarget.shift &&
+          c.status === 'PENDING_QUALITY',
+      )
+    : [];
 
   const listRows = useMemo(() => {
     const q = listSearch.trim().toLowerCase();
@@ -378,6 +405,7 @@ export function CollectionPage() {
 
       <QualityDialog
         collection={qualityTarget}
+        shiftPours={untestedWithTarget}
         onClose={() => setQualityTarget(null)}
         onSaved={() => {
           qc.invalidateQueries({ queryKey: ['collections'] });
@@ -493,6 +521,15 @@ export function CollectionPage() {
                   />
                 </Stack>
               </Stack>
+              {earlierPours.length > 0 && (
+                <Alert severity="info" sx={{ mt: 1.5 }}>
+                  <strong>
+                    {earlierPours.length} {earlierPours.length === 1 ? 'pour' : 'pours'} already this shift: {fmtL(earlierLitres)}
+                  </strong>{' '}
+                  ({earlierPours.map((c) => `${fmtL(c.litres)} at ${clock(c.recordedAt)}`).join(', ')}). This will be pour{' '}
+                  {earlierPours.length + 1}.
+                </Alert>
+              )}
             </Box>
 
             {/* milk details */}
@@ -781,6 +818,7 @@ export function CollectionPage() {
                 <TableCell>Producer No</TableCell>
                 <TableCell>Producer</TableCell>
                 <TableCell>Shift</TableCell>
+                <TableCell>Time</TableCell>
                 <TableCell align="right">Litres</TableCell>
                 <TableCell align="right">FAT</TableCell>
                 <TableCell align="right">SNF</TableCell>
@@ -799,6 +837,7 @@ export function CollectionPage() {
                   <TableCell>
                     <Chip size="small" variant="outlined" label={c.shift === 'MORNING' ? 'AM' : 'PM'} />
                   </TableCell>
+                  <TableCell>{clock(c.recordedAt)}</TableCell>
                   <TableCell align="right">{fmtL(c.litres)}</TableCell>
                   <TableCell align="right">{c.qualityPending ? '—' : Number(c.fat).toFixed(1)}</TableCell>
                   <TableCell align="right">{c.qualityPending ? '—' : Number(c.snf).toFixed(1)}</TableCell>
@@ -841,7 +880,7 @@ export function CollectionPage() {
               ))}
               {listRows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={11} sx={{ textAlign: 'center', py: 5, color: 'text.secondary' }}>
+                  <TableCell colSpan={12} sx={{ textAlign: 'center', py: 5, color: 'text.secondary' }}>
                     {listActive ? (
                       'No collections match this filter.'
                     ) : (
@@ -1198,10 +1237,13 @@ function ProducerSelector({
 /* -------- add FAT / SNF to a litres-only collection -------- */
 function QualityDialog({
   collection,
+  shiftPours,
   onClose,
   onSaved,
 }: {
   collection: Collection | null;
+  /** untested pours of the same producer in the same shift, this one included */
+  shiftPours: Collection[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -1216,13 +1258,26 @@ function QualityDialog({
   }, [collection]);
 
   const valid = Number(fat) > 0 && Number(snf) > 0;
+  const several = shiftPours.length > 1;
+  const shiftTotal = shiftPours.reduce((s, c) => s + Number(c.litres), 0);
 
-  async function submit() {
+  async function submit(wholeShift = false) {
     if (!collection || !valid || saving) return;
     setSaving(true);
     try {
-      await api.patch(`/collections/${collection.id}/quality`, { fat: Number(fat), snf: Number(snf) });
-      toast.success(`${collection.collectionNumber} · quality added`);
+      if (wholeShift) {
+        const { data } = await api.post<Collection[]>('/collections/shift-quality', {
+          producerId: collection.producerId,
+          collectionDate: collection.collectionDate,
+          shift: collection.shift,
+          fat: Number(fat),
+          snf: Number(snf),
+        });
+        toast.success(`${data.length} pours · quality added`);
+      } else {
+        await api.patch(`/collections/${collection.id}/quality`, { fat: Number(fat), snf: Number(snf) });
+        toast.success(`${collection.collectionNumber} · quality added`);
+      }
       onSaved();
     } catch (err) {
       toast.fromError(err);
@@ -1259,22 +1314,36 @@ function QualityDialog({
             onKeyDown={(e) => {
               if (isEnter(e)) {
                 e.preventDefault();
-                submit();
+                // with several pours the operator has to choose a button
+                if (!several) submit();
               }
             }}
             inputProps={{ step: '0.1', min: '0', inputMode: 'decimal' }}
             InputProps={{ endAdornment: <InputAdornment position="end">%</InputAdornment> }}
           />
           <Typography variant="caption" color="text.secondary">
-            The rate and amount are worked out now, and the farmer's confirmation message is sent.
+            {several
+              ? `This producer has ${shiftPours.length} untested pours in this shift. Apply the reading to this pour only, or to all of them if one sample covers the shift.`
+              : "The rate and amount are worked out now, and the farmer's confirmation message is sent."}
           </Typography>
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" disabled={!valid || saving} onClick={submit}>
-          {saving ? 'Saving…' : 'Save quality'}
-        </Button>
+        {several ? (
+          <>
+            <Button variant="outlined" disabled={!valid || saving} onClick={() => submit(false)}>
+              This pour only
+            </Button>
+            <Button variant="contained" disabled={!valid || saving} onClick={() => submit(true)}>
+              {saving ? 'Saving…' : `All ${shiftPours.length} pours (${fmtL(shiftTotal)})`}
+            </Button>
+          </>
+        ) : (
+          <Button variant="contained" disabled={!valid || saving} onClick={() => submit()}>
+            {saving ? 'Saving…' : 'Save quality'}
+          </Button>
+        )}
       </DialogActions>
     </Dialog>
   );

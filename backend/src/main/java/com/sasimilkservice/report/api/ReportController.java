@@ -216,12 +216,13 @@ public class ReportController {
         return export(statementTable(d), format, base);
     }
 
-    /** Flat version for Excel / CSV: one row per collection, then the totals and money summary. */
+    /** Flat version for Excel / CSV: one row per date and shift, then the totals and money summary. */
     private static TabularReport statementTable(ReportService.DetailedStatement d) {
         List<List<Object>> rows = new java.util.ArrayList<>();
-        for (ReportService.StatementCollection c : d.collections()) {
+        for (com.sasimilkservice.common.milk.ShiftSummary.Line c : d.shiftLines()) {
             rows.add(java.util.Arrays.<Object>asList(c.date().toString(),
-                    "MORNING".equals(c.shift()) ? "Morning" : "Evening", c.recordedAt(), c.collectionNumber(),
+                    "MORNING".equals(c.shift()) ? "Morning" : "Evening", String.join(", ", c.times()),
+                    String.join(", ", c.collectionNumbers()),
                     c.litres(), c.fat(), c.snf(), c.rate(), c.milkAmount(), c.incentive(), c.total()));
         }
         rows.add(java.util.Arrays.<Object>asList("TOTAL", "", "", "", d.totalLitres(), null, null, d.averageRate(),

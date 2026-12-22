@@ -1,5 +1,6 @@
 package com.sasimilkservice.collection.api;
 
+import com.sasimilkservice.collection.api.dto.CollectionDtos.ShiftQualityRequest;
 import com.sasimilkservice.collection.api.dto.CollectionDtos.CollectionResponse;
 import com.sasimilkservice.collection.api.dto.CollectionDtos.CreateCollectionRequest;
 import com.sasimilkservice.collection.api.dto.CollectionDtos.UpdateCollectionRequest;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -94,6 +96,15 @@ public class CollectionController {
     public CollectionResponse updateQuality(@PathVariable UUID publicId,
                                             @Valid @RequestBody UpdateQualityRequest request) {
         return service.toResponse(service.updateQuality(publicId, request.fat(), request.snf()), false);
+    }
+
+    @PostMapping("/shift-quality")
+    @PreAuthorize("hasAnyAuthority('CREATE_COLLECTION','MANAGE_PRODUCERS')")
+    public List<CollectionResponse> updateShiftQuality(@Valid @RequestBody ShiftQualityRequest request) {
+        return service.updateShiftQuality(request.producerId(), request.collectionDate(), request.shift().name(),
+                        request.fat(), request.snf()).stream()
+                .map(c -> service.toResponse(c, false))
+                .toList();
     }
 
     @PostMapping("/{publicId}/void")

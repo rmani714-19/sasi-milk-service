@@ -57,6 +57,7 @@ export interface Collection {
   qualityPending?: boolean;
   breakdown: Breakdown;
   duplicate: boolean;
+  recordedAt?: string;
 }
 
 export interface RateChart {

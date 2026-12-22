@@ -1,5 +1,6 @@
 package com.sasimilkservice.report.service;
 
+import com.sasimilkservice.common.milk.ShiftSummary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -560,6 +561,14 @@ public class ReportService {
         public BigDecimal averageRate() {
             BigDecimal l = totalLitres();
             return l.signum() == 0 ? BigDecimal.ZERO : milkAmount().divide(l, 4, java.math.RoundingMode.HALF_UP);
+        }
+
+        /** The printed statement has one line per date and shift. */
+        public List<ShiftSummary.Line> shiftLines() {
+            return ShiftSummary.byShift(collections.stream()
+                    .map(c -> new ShiftSummary.Pour(c.date(), c.shift(), c.collectionNumber(), c.recordedAt(),
+                            c.litres(), c.fat(), c.snf(), c.rate(), c.milkAmount(), c.incentive()))
+                    .toList());
         }
 
         public long collectionDays() {

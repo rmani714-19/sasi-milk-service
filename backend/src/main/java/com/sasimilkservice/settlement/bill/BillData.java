@@ -34,8 +34,9 @@ public record BillData(
         String preparationStatus,
         String bankReference) {
 
+    /** One date and shift; several pours in the same shift are added into one line. */
     public record Line(LocalDate date, String shift, BigDecimal litres, BigDecimal fat, BigDecimal snf,
-                       BigDecimal rate, BigDecimal milkAmount, BigDecimal incentive) {
+                       BigDecimal rate, BigDecimal milkAmount, BigDecimal incentive, int pours) {
     }
 
     public record AdjustmentLine(String type, BigDecimal amount, String reason) {

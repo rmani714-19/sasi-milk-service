@@ -29,6 +29,10 @@ public interface MilkCollectionRepository extends JpaRepository<MilkCollection, 
 
     Optional<MilkCollection> findByClientTransactionId(UUID clientTransactionId);
 
+    /** The not-yet-settled pours of one producer in one shift, oldest first. */
+    List<MilkCollection> findByProducerIdAndCollectionDateAndShiftAndStatusAndSettlementItemIdIsNullOrderById(
+            Long producerId, LocalDate collectionDate, String shift, MilkCollection.Status status);
+
     Optional<MilkCollection> findByPublicId(UUID publicId);
 
     // casts type the parameters so PostgreSQL can evaluate the `:x is null` checks

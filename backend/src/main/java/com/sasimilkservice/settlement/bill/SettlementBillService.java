@@ -1,5 +1,6 @@
 package com.sasimilkservice.settlement.bill;
 
+import com.sasimilkservice.common.milk.ShiftSummary;
 import com.sasimilkservice.center.spi.CenterProfileDirectory;
 import com.sasimilkservice.collection.spi.CollectionSettlementGateway;
 import com.sasimilkservice.common.error.BusinessRuleException;
@@ -89,9 +90,14 @@ public class SettlementBillService {
         String region = item.getRegionId() == null ? null
                 : regions.findById(item.getRegionId()).map(RegionDirectory.RegionView::name).orElse(null);
 
-        List<BillData.Line> lines = collections.collectionsForSettlementItem(item.getId()).stream()
-                .map(r -> new BillData.Line(r.collectionDate(), r.shift(), r.litres(), r.fatPercentage(),
-                        r.snfPercentage(), r.applicableRate(), r.baseAmount(), r.incentiveAmount()))
+        List<BillData.Line> lines = ShiftSummary.byShift(
+                        collections.collectionsForSettlementItem(item.getId()).stream()
+                                .map(r -> new ShiftSummary.Pour(r.collectionDate(), r.shift(), r.collectionNumber(),
+                                        null, r.litres(), r.fatPercentage(), r.snfPercentage(), r.applicableRate(),
+                                        r.baseAmount(), r.incentiveAmount()))
+                                .toList()).stream()
+                .map(l -> new BillData.Line(l.date(), l.shift(), l.litres(), l.fat(), l.snf(), l.rate(),
+                        l.milkAmount(), l.incentive(), l.pours()))
                 .toList();
 
         List<BillData.AdjustmentLine> adj = adjustments

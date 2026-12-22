@@ -11,6 +11,7 @@ import com.sasimilkservice.collection.repository.MilkCollectionRepository;
 import com.sasimilkservice.collection.spi.CollectionSettlementGateway;
 import com.sasimilkservice.common.error.BusinessRuleException;
 import com.sasimilkservice.common.error.NotFoundException;
+import com.sasimilkservice.common.milk.ShiftSummary;
 import com.sasimilkservice.common.security.CurrentUser;
 import com.sasimilkservice.incentive.spi.IncentiveCalculator;
 import com.sasimilkservice.incentive.spi.IncentiveCalculator.IncentiveQuery;
@@ -272,19 +273,45 @@ public class CollectionService implements CollectionSettlementGateway,
         priceCollection(c, producer, centerService.settings(), c.getCollectionDate(),
                 c.getMilkQuantityLitres(), fat, snf);
         c.setStatus(MilkCollection.Status.CONFIRMED);
-        try {
-            collections.saveAndFlush(c);
-        } catch (DataIntegrityViolationException dup) {
-            throw new BusinessRuleException(
-                    "A confirmed collection already exists for this producer, date and shift");
-        }
+        collections.saveAndFlush(c);
 
-        audit.record("COLLECTION_QUALITY_UPDATED", "MilkCollection", c.getId(),
-                "Quality set for " + c.getCollectionNumber() + " (FAT " + fat + ", SNF " + snf + ")");
+        auditQuality(c, fat, snf);
         if (wasPending) {
             publishCreatedNotification(c, producer);
         }
         return c;
+    }
+
+    /**
+     * One sample tested for the whole shift: applies FAT / SNF to every pour of this producer, date and
+     * shift that is still waiting for quality. Each pour keeps its own record and is priced on its own
+     * litres; pours already tested are not touched. The farmer gets one message with the shift total.
+     */
+    @Transactional
+    public List<MilkCollection> updateShiftQuality(long producerId, LocalDate date, String shift,
+                                                   BigDecimal fat, BigDecimal snf) {
+        List<MilkCollection> pending = collections
+                .findByProducerIdAndCollectionDateAndShiftAndStatusAndSettlementItemIdIsNullOrderById(
+                        producerId, date, shift, MilkCollection.Status.PENDING_QUALITY);
+        if (pending.isEmpty()) {
+            throw new BusinessRuleException("No pours are waiting for FAT / SNF in this shift");
+        }
+        ProducerView producer = producers.findById(producerId)
+                .orElseThrow(() -> new NotFoundException("Producer " + producerId + " not found"));
+        CenterSettings settings = centerService.settings();
+        for (MilkCollection c : pending) {
+            priceCollection(c, producer, settings, date, c.getMilkQuantityLitres(), fat, snf);
+            c.setStatus(MilkCollection.Status.CONFIRMED);
+            auditQuality(c, fat, snf);
+        }
+        collections.saveAllAndFlush(pending);
+        publishShiftNotification(pending, producer);
+        return pending;
+    }
+
+    private void auditQuality(MilkCollection c, BigDecimal fat, BigDecimal snf) {
+        audit.record("COLLECTION_QUALITY_UPDATED", "MilkCollection", c.getId(),
+                "Quality set for " + c.getCollectionNumber() + " (FAT " + fat + ", SNF " + snf + ")");
     }
 
     /** Resolve the rate + incentive for the given quality and fill the amount fields on {@code c}. */
@@ -322,6 +349,38 @@ public class CollectionService implements CollectionSettlementGateway,
     }
 
     private void publishCreatedNotification(MilkCollection c, ProducerView producer) {
+        publishNotification(c, producer, notificationData(c, producer));
+    }
+
+    /** One message for several pours: litres and money added up, rate averaged if it differs. */
+    private void publishShiftNotification(List<MilkCollection> pours, ProducerView producer) {
+        MilkCollection first = pours.get(0);
+        Map<String, Object> data = notificationData(first, producer);
+        BigDecimal litres = total(pours, MilkCollection::getMilkQuantityLitres);
+        BigDecimal base = total(pours, MilkCollection::getBaseAmount);
+        data.put("litres", litres);
+        data.put("milkAmount", base);
+        data.put("ratePerLitre", base.divide(litres, 2, java.math.RoundingMode.HALF_UP));
+        data.put("incentiveAmount", total(pours, MilkCollection::getIncentiveAmount));
+        data.put("deductionAmount", total(pours, MilkCollection::getDeductionAmount));
+        data.put("amount", total(pours, MilkCollection::getNetAmount));
+        if (pours.size() > 1) {
+            data.put("collectionNumber", first.getCollectionNumber() + " (+" + (pours.size() - 1) + ")");
+        }
+        publishNotification(first, producer, data);
+    }
+
+    private static BigDecimal total(List<MilkCollection> pours,
+                                    java.util.function.Function<MilkCollection, BigDecimal> field) {
+        return pours.stream().map(field).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private void publishNotification(MilkCollection c, ProducerView producer, Map<String, Object> data) {
+        notifications.publish(new NotificationRequest("COLLECTION_CREATED", "COLLECTION_CREATED",
+                producer.id(), null, "MilkCollection", c.getId(), data));
+    }
+
+    private Map<String, Object> notificationData(MilkCollection c, ProducerView producer) {
         Map<String, Object> notifyData = new HashMap<>();
         notifyData.put("producerName", producer.name());
         notifyData.put("producerNumber", producer.producerNumber());
@@ -336,8 +395,7 @@ public class CollectionService implements CollectionSettlementGateway,
         notifyData.put("deductionAmount", c.getDeductionAmount());
         notifyData.put("amount", c.getNetAmount());
         notifyData.put("collectionNumber", c.getCollectionNumber());
-        notifications.publish(new NotificationRequest("COLLECTION_CREATED", "COLLECTION_CREATED",
-                producer.id(), null, "MilkCollection", c.getId(), notifyData));
+        return notifyData;
     }
 
     @Transactional
@@ -398,8 +456,9 @@ public class CollectionService implements CollectionSettlementGateway,
     public List<SettlementItemCollection> collectionsForSettlementItem(long settlementItemId) {
         return collections.findBySettlementItemId(settlementItemId).stream()
                 .sorted(java.util.Comparator
-                        .comparing(MilkCollection::getCollectionDate)
-                        .thenComparing(MilkCollection::getShift))
+                        .comparing((MilkCollection c) -> c.getCollectionDate())
+                        .thenComparingInt(c -> ShiftSummary.shiftRank(c.getShift()))
+                        .thenComparing(MilkCollection::getId))
                 .map(c -> new SettlementItemCollection(c.getId(), c.getCollectionNumber(),
                         c.getCollectionDate(), c.getShift(), c.getMilkQuantityLitres(),
                         c.getFatPercentage(), c.getSnfPercentage(), c.getApplicableRate(),

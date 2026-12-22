@@ -133,7 +133,7 @@ public class BillPdfRenderer {
         ch.setSpacingAfter(4);
         doc.add(ch);
 
-        PdfPTable t = new PdfPTable(new float[]{1.5f, 1.1f, 1f, 0.8f, 0.8f, 1.1f, 1.4f, 1.2f});
+        PdfPTable t = new PdfPTable(new float[]{1.4f, 1.6f, 0.9f, 0.75f, 0.75f, 1f, 1.3f, 1.1f});
         t.setWidthPercentage(100);
         t.setHeaderRows(1);
         for (String h : List.of("Date", "Shift", "Litres", "FAT", "SNF", "Rate / L", "Milk amount", "Incentive")) {
@@ -149,7 +149,8 @@ public class BillPdfRenderer {
             Color bg = zebra ? WASH : Color.WHITE;
             zebra = !zebra;
             row(t, DATE.format(l.date()), Element.ALIGN_LEFT, bg);
-            row(t, "MORNING".equals(l.shift()) ? "Morning" : "Evening", Element.ALIGN_LEFT, bg);
+            row(t, ("MORNING".equals(l.shift()) ? "Morning" : "Evening")
+                    + (l.pours() > 1 ? " (" + l.pours() + " pours)" : ""), Element.ALIGN_LEFT, bg);
             row(t, num(l.litres(), 2), Element.ALIGN_RIGHT, bg);
             row(t, l.fat() == null ? "-" : num(l.fat(), 1), Element.ALIGN_RIGHT, bg);
             row(t, l.snf() == null ? "-" : num(l.snf(), 1), Element.ALIGN_RIGHT, bg);
@@ -170,6 +171,10 @@ public class BillPdfRenderer {
         total(t, num(b.milkAmount(), 2));
         total(t, num(b.incentive(), 2));
         doc.add(t);
+        if (b.lines().stream().anyMatch(l -> l.pours() > 1)) {
+            doc.add(new Paragraph("Shifts with more than one pour show the total litres and amount; "
+                    + "FAT, SNF and rate there are averages weighted by litres.", font(7.5f, Font.NORMAL, MUTED)));
+        }
 
         // ---- calculation summary
         PdfPTable sum = new PdfPTable(new float[]{3f, 1.6f});

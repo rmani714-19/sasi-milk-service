@@ -1,5 +1,6 @@
 package com.sasimilkservice.report.service;
 
+import com.sasimilkservice.common.milk.ShiftSummary;
 import com.lowagie.text.Document;
 import com.lowagie.text.DocumentException;
 import com.lowagie.text.Element;
@@ -142,7 +143,7 @@ public class StatementPdfRenderer {
         ch.setSpacingAfter(4);
         doc.add(ch);
 
-        PdfPTable t1 = new PdfPTable(new float[]{1.55f, 0.8f, 0.65f, 2.0f, 0.85f, 0.65f, 0.65f, 0.85f, 1.1f, 1.0f, 1.1f});
+        PdfPTable t1 = new PdfPTable(new float[]{1.45f, 0.8f, 1.15f, 1.65f, 0.8f, 0.6f, 0.6f, 0.8f, 1.1f, 1.0f, 1.1f});
         t1.setWidthPercentage(100);
         t1.setHeaderRows(1);
         String[] hdr = {"Date", "Shift", "Time", "Collection no.", "Litres", "FAT", "SNF", "Rate / L",
@@ -165,15 +166,17 @@ public class StatementPdfRenderer {
         }
         boolean zebra = false;
         LocalDate lastDate = null;
-        for (ReportService.StatementCollection c : s.collections()) {
+        List<ShiftSummary.Line> shiftLines = s.shiftLines();
+        for (ShiftSummary.Line c : shiftLines) {
             Color bg = zebra ? WASH : Color.WHITE;
             zebra = !zebra;
             boolean newDay = !c.date().equals(lastDate);
             lastDate = c.date();
             cell(t1, newDay ? DAY.format(c.date()) : "", Element.ALIGN_LEFT, bg);
             cell(t1, "MORNING".equals(c.shift()) ? "Morning" : "Evening", Element.ALIGN_LEFT, bg);
-            cell(t1, c.recordedAt() == null ? "-" : c.recordedAt(), Element.ALIGN_LEFT, bg);
-            cell(t1, c.collectionNumber(), Element.ALIGN_LEFT, bg);
+            cell(t1, c.times().isEmpty() ? "-" : String.join(", ", c.times()), Element.ALIGN_LEFT, bg);
+            cell(t1, c.pours() > 1 ? c.pours() + " pours" : String.join("", c.collectionNumbers()),
+                    Element.ALIGN_LEFT, bg);
             cell(t1, num(c.litres(), 2), Element.ALIGN_RIGHT, bg);
             cell(t1, c.fat() == null ? "-" : num(c.fat(), 1), Element.ALIGN_RIGHT, bg);
             cell(t1, c.snf() == null ? "-" : num(c.snf(), 1), Element.ALIGN_RIGHT, bg);
@@ -196,6 +199,10 @@ public class StatementPdfRenderer {
         total(t1, num(s.incentive(), 2));
         total(t1, num(s.gross(), 2));
         doc.add(t1);
+        if (shiftLines.stream().anyMatch(l -> l.pours() > 1)) {
+            doc.add(new Paragraph("Shifts with more than one pour show the total litres and amount; "
+                    + "FAT, SNF and rate there are averages weighted by litres.", font(7.5f, Font.NORMAL, MUTED)));
+        }
 
         // money summary + deductions
         PdfPTable sum = new PdfPTable(new float[]{3f, 1.5f});

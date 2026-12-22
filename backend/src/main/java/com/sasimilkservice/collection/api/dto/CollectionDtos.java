@@ -8,6 +8,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PastOrPresent;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
 
@@ -51,6 +52,15 @@ public final class CollectionDtos {
             @NotNull @DecimalMin(value = "0.0", inclusive = false) BigDecimal snf) {
     }
 
+    /** One FAT / SNF reading for all untested pours of a producer in a shift. */
+    public record ShiftQualityRequest(
+            @NotNull Long producerId,
+            @NotNull LocalDate collectionDate,
+            @NotNull Shift shift,
+            @NotNull @DecimalMin(value = "0.0", inclusive = false) BigDecimal fat,
+            @NotNull @DecimalMin(value = "0.0", inclusive = false) BigDecimal snf) {
+    }
+
     public record BreakdownResponse(
             BigDecimal tsValue,
             String rateScope,
@@ -82,7 +92,8 @@ public final class CollectionDtos {
             String status,
             boolean qualityPending,
             BreakdownResponse breakdown,
-            boolean duplicate) {
+            boolean duplicate,
+            Instant recordedAt) {
 
         public static CollectionResponse from(MilkCollection c, String producerNumber,
                                               String producerName, boolean duplicate) {
@@ -90,7 +101,7 @@ public final class CollectionDtos {
                     c.getProducerId(), producerNumber, producerName,
                     c.getCollectionDate(), c.getShift(), c.getMilkQuantityLitres(),
                     c.getFatPercentage(), c.getSnfPercentage(), c.getStatus().name(),
-                    c.isQualityPending(), BreakdownResponse.from(c), duplicate);
+                    c.isQualityPending(), BreakdownResponse.from(c), duplicate, c.getCreatedAt());
         }
     }
 }
