@@ -57,7 +57,7 @@ cmd_init() {
   if $ts; then mode=(-e "s|^ACCESS_MODE=.*|ACCESS_MODE=tailscale|" -e "s|^BIND_ADDR=.*|BIND_ADDR=127.0.0.1|"); fi
   pg="$(openssl rand -hex 24)"; own="$(openssl rand -hex 24)"; app="$(openssl rand -hex 24)"
   bak="$(openssl rand -hex 24)"; jwt="$(openssl rand -hex 48)"; key="$(openssl rand -base64 32)"
-  sed -e "s|^SMS_ENV=.*|SMS_ENV=$env|" -e "s|^PUBLIC_IP=.*|PUBLIC_IP=$ip|" -e "s|^LETSENCRYPT_EMAIL=.*|LETSENCRYPT_EMAIL=$email|" \
+  sed -e "s|^SMS_ENV=.*|SMS_ENV=$env|" -e "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=$([ "$env" = dev ] && echo sms-dev || echo sms)|" -e "s|^PUBLIC_IP=.*|PUBLIC_IP=$ip|" -e "s|^LETSENCRYPT_EMAIL=.*|LETSENCRYPT_EMAIL=$email|" \
       -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$pg|" -e "s|^DB_OWNER_PASSWORD=.*|DB_OWNER_PASSWORD=$own|" \
       -e "s|^DB_APP_PASSWORD=.*|DB_APP_PASSWORD=$app|" -e "s|^DB_BACKUP_PASSWORD=.*|DB_BACKUP_PASSWORD=$bak|" \
       -e "s|^JWT_SECRET=.*|JWT_SECRET=$jwt|" -e "s|^FIELD_ENCRYPTION_KEY=.*|FIELD_ENCRYPTION_KEY=$key|" \
