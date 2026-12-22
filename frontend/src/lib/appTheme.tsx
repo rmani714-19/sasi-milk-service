@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import CssBaseline from '@mui/material/CssBaseline';
 import { ThemeProvider } from '@mui/material/styles';
 import { buildTheme, type ThemeMode } from '../theme';
+import { installButtonSpotlight } from './buttonSpotlight';
 
 const MODE_KEY = 'sasi.themeMode';
 const MANUAL_KEY = 'sasi.themeManual';
@@ -38,6 +39,8 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
   const initial = useRef(readInitial()).current;
   const [mode, setMode] = useState<ThemeMode>(initial.mode);
   const manual = useRef(initial.manual);
+
+  useEffect(installButtonSpotlight, []);
 
   useEffect(() => {
     const tick = () => {

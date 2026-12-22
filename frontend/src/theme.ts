@@ -137,6 +137,26 @@ export const MODE_STYLES: Record<ThemeMode, ModeAccents> = {
   },
 };
 
+/**
+ * A light that follows the cursor across a button. `--mx` / `--my` come from lib/buttonSpotlight.
+ * It takes the button's own text colour, so it is white on filled buttons and tinted on the others.
+ */
+const SPOTLIGHT = {
+  overflow: 'hidden',
+  '&::after': {
+    content: '""',
+    position: 'absolute' as const,
+    inset: 0,
+    pointerEvents: 'none' as const,
+    background:
+      'radial-gradient(90px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, currentColor 28%, transparent), transparent 100%)',
+    opacity: 0,
+    transition: 'opacity 250ms ease',
+  },
+  // mouse only: a tap on a touch screen must not leave the light stuck on
+  '@media (hover: hover)': { '&:hover::after': { opacity: 1 } },
+};
+
 export function buildTheme(mode: ThemeMode): Theme {
   const v = VARIANTS[mode];
 
@@ -188,7 +208,18 @@ export function buildTheme(mode: ThemeMode): Theme {
       MuiButton: {
         defaultProps: { disableElevation: true },
         styleOverrides: {
-          root: { borderRadius: 8, minHeight: 40, paddingInline: 16 },
+          root: {
+            borderRadius: 8,
+            minHeight: 40,
+            paddingInline: 16,
+            ...SPOTLIGHT,
+            transition:
+              'background-color 250ms ease, border-color 250ms ease, box-shadow 200ms ease, transform 200ms ease',
+            '@media (hover: hover) and (prefers-reduced-motion: no-preference)': {
+              '&:hover': { transform: 'translateY(-2px)', boxShadow: '0 6px 14px rgba(23, 35, 30, 0.14)' },
+              '&:active': { transform: 'translateY(0) scale(0.97)', boxShadow: 'none' },
+            },
+          },
           sizeLarge: { minHeight: 44, fontSize: '0.9375rem' },
           sizeSmall: { minHeight: 32, paddingInline: 12 },
           containedPrimary: { '&:hover': { backgroundColor: BRAND.primaryDark } },
@@ -202,6 +233,8 @@ export function buildTheme(mode: ThemeMode): Theme {
             textTransform: 'none',
             fontWeight: 600,
             borderColor: v.border,
+            // light only, no lift: toggles sit joined together in a group
+            ...SPOTLIGHT,
             '&.Mui-selected': {
               backgroundColor: BRAND.primaryLight,
               color: BRAND.primaryDark,
