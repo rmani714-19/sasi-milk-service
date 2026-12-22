@@ -1,0 +1,81 @@
+name: Deploy (one environment)
+
+# The single deployment procedure, used by both pipelines. It differs between dev and production only by the
+# GitHub Environment it runs in (its own server address, SSH key, approval rules and variables).
+#
+#   Environment variables : DEPLOY_HOST, SSH_PORT (default 22), HTTPS_READY ("true" once the public check must pass)
+#   Environment secrets   : SSH_DEPLOY_KEY, SSH_KNOWN_HOSTS, ALERT_WEBHOOK_URL (optional)
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub Environment to deploy to (dev or production)
+        type: string
+        required: true
+      sha:
+        description: Commit whose images are deployed
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      packages: read
+    # one deployment per environment at a time; a running one is never cancelled half-way
+    concurrency:
+      group: sms-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+      SHA: ${{ inputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ inputs.sha }}" }
+      - name: Package the release (compose files, scripts, migrations; the images come from the registry)
+        run: >
+          tar -czf "$RUNNER_TEMP/bundle.tar.gz"
+          docker-compose.yml docker-compose.dev.yml .env.example sms install.sh deploy
+          database/init database/migrations database/scripts
+      - name: SSH key and known host
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_HOST" ] || { echo "::error::variable DEPLOY_HOST is not set in the ${{ inputs.environment }} environment"; exit 1; }
+          install -m 700 -d ~/.ssh
+          (umask 077; printf '%s\n' "$SSH_DEPLOY_KEY" > ~/.ssh/deploy)
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Back up, migrate, replace, verify (rolls back by itself on failure)
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          { printf '%s\n%s\n' "$GITHUB_ACTOR" "$REGISTRY_TOKEN"; cat "$RUNNER_TEMP/bundle.tar.gz"; } |
+            ssh -i ~/.ssh/deploy -p "$SSH_PORT" -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+                "sms-deploy@$DEPLOY_HOST" "deploy $SHA"
+      - name: Check the address from outside
+        env:
+          HTTPS_READY: ${{ vars.HTTPS_READY }}
+        run: |
+          if curl -fsS --retry 5 --retry-delay 10 --retry-all-errors "https://$DEPLOY_HOST/healthz"; then
+            echo; echo "https://$DEPLOY_HOST is healthy"
+          elif [ "$HTTPS_READY" = "true" ]; then
+            echo "::error::https://$DEPLOY_HOST/healthz failed from outside"; exit 1
+          else
+            echo "::warning::HTTPS is not set up yet (run 'sms cert issue' on the server, then set HTTPS_READY=true)"
+          fi
+      - name: Notify on failure
+        if: failure()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+        run: |
+          [ -z "$ALERT_WEBHOOK_URL" ] || curl -fsS -m 10 -H 'Content-Type: application/json' \
+            -d "{\"text\":\"SMS ${{ inputs.environment }} deployment of ${SHA:0:8} FAILED: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}" \
+            "$ALERT_WEBHOOK_URL"

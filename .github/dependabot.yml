@@ -1,0 +1,8 @@
+# Weekly pull requests that keep dependencies current (security fixes arrive the same way).
+version: 2
+updates:
+  - { package-ecosystem: github-actions, directory: /, schedule: { interval: weekly }, target-branch: develop }
+  - { package-ecosystem: maven, directory: /backend, schedule: { interval: weekly }, target-branch: develop }
+  - { package-ecosystem: npm, directory: /frontend, schedule: { interval: weekly }, target-branch: develop }
+  - { package-ecosystem: docker, directory: /backend, schedule: { interval: weekly }, target-branch: develop }
+  - { package-ecosystem: docker, directory: /frontend, schedule: { interval: weekly }, target-branch: develop }

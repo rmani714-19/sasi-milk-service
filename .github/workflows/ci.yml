@@ -1,0 +1,83 @@
+name: CI
+
+# Quality gate: nothing is built or deployed unless this passes.
+# Runs on every pull request, and is called by the dev and production pipelines (so a deploy re-checks the exact commit).
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend (type check + production build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      # the project has no lint rules or frontend tests yet: type check + production build
+      - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+
+  backend:
+    name: Backend (unit + integration tests, every Flyway migration)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: 21, cache: maven }
+      - run: bash mvnw -B -q verify
+        working-directory: backend
+
+  secrets-scan:
+    name: Secrets scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0 }
+      - run: >
+          docker run --rm -v "$PWD:/repo:ro"
+          ghcr.io/gitleaks/gitleaks@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+          git /repo --redact --no-banner
+
+  infrastructure:
+    name: Infrastructure (compose, Dockerfiles, scripts, workflows)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Compose files are valid for prod and dev, and prod stays closed
+        run: |
+          cp .env.example .env
+          for v in POSTGRES_PASSWORD DB_OWNER_PASSWORD DB_APP_PASSWORD DB_BACKUP_PASSWORD JWT_SECRET FIELD_ENCRYPTION_KEY; do
+            sed -i "s|^$v=.*|$v=ci-placeholder-value|" .env
+          done
+          docker compose config -q
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
+          docker compose config --format json | python3 -c '
+          import sys, json
+          s = json.load(sys.stdin)["services"]
+          for name in ("db", "backend", "migrate", "backup"):
+              assert not s[name].get("ports"), name + " must not publish a port in production"
+          print("production publishes only:", [p["published"] for p in s["web"]["ports"]])'
+      - name: Dockerfiles (hadolint)
+        run: |
+          for f in backend/Dockerfile frontend/Dockerfile database/backup/Dockerfile; do
+            echo "== $f"
+            docker run --rm -i hadolint/hadolint@sha256:fcfb13bca1f605f3eb57d6afe57feb3451d1d4cbdfee1d3bdeeb3e7275b0f569 \
+              hadolint --failure-threshold error - < "$f"
+          done
+      - name: Shell scripts (shellcheck)
+        run: >
+          docker run --rm -v "$PWD:/mnt:ro" -w /mnt
+          koalaman/shellcheck-alpine@sha256:267bcb337f0fc1ff95b8670ee44fe9bfcb0306a922fadbdf5d54df094a0060ac
+          shellcheck -S warning sms install.sh deploy/*.sh deploy/deploy-gate database/backup/*.sh database/init/*.sh
+      - name: Workflows (actionlint)
+        run: >
+          docker run --rm -v "$PWD:/repo:ro" -w /repo
+          rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
