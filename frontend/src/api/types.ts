@@ -31,6 +31,17 @@ export interface Producer {
   qrCode: string;
 }
 
+export interface BankAccount {
+  id: number;
+  accountHolderName: string;
+  accountNumberMasked: string;
+  ifscCode: string;
+  bankName?: string;
+  bankBranch?: string;
+  primary: boolean;
+  status: string;
+}
+
 export interface Breakdown {
   tsValue: number;
   rateScope: string;

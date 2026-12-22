@@ -193,6 +193,11 @@ const BLANK = {
   aadhaarNumber: '',
   regionId: '',
   paymentFrequency: 'WEEKLY',
+  accountHolderName: '',
+  accountNumber: '',
+  bankName: '',
+  bankBranch: '',
+  ifscCode: '',
 };
 
 function ProducerDialog({
@@ -227,12 +232,20 @@ function ProducerDialog({
   const blur = (k: string) => () => setTouched((t) => ({ ...t, [k]: true }));
   const und = (v: string) => (v.trim() ? v.trim() : undefined);
 
+  const bankStarted = [f.accountHolderName, f.accountNumber, f.ifscCode, f.bankName, f.bankBranch].some(
+    (v) => v.trim() !== '',
+  );
+
   const errors: Record<string, string> = {
     producerName: V.required('Producer name')(f.producerName),
     mobileNumber: V.mobile(f.mobileNumber),
     alternateMobile: V.mobile(f.alternateMobile),
     email: V.email(f.email),
     aadhaarNumber: V.aadhaar(f.aadhaarNumber),
+    // bank details are optional, but if any is given the three key fields are needed together
+    accountHolderName: bankStarted && !f.accountHolderName.trim() ? 'Account holder name is required' : '',
+    accountNumber: V.accountNumber(f.accountNumber, !bankStarted),
+    ifscCode: V.ifsc(f.ifscCode, !bankStarted),
   };
   const showErr = (k: string) => ((touched[k] || tried) && errors[k]) || '';
   const valid = V.allValid(errors);
@@ -249,6 +262,15 @@ function ProducerDialog({
       aadhaarNumber: f.aadhaarNumber ? V.onlyDigits(f.aadhaarNumber) : undefined,
       regionId: f.regionId ? Number(f.regionId) : undefined,
       paymentFrequency: f.paymentFrequency,
+      bank: bankStarted
+        ? {
+            accountHolderName: f.accountHolderName.trim(),
+            accountNumber: f.accountNumber.trim(),
+            bankName: und(f.bankName),
+            bankBranch: und(f.bankBranch),
+            ifscCode: f.ifscCode.trim().toUpperCase(),
+          }
+        : undefined,
     });
   };
 
@@ -331,6 +353,41 @@ function ProducerDialog({
                 error={!!showErr('email')}
                 helperText={showErr('email')}
               />
+            </Stack>
+          </FormSection>
+
+          <FormSection title="Bank account (optional)" hint="Add now or later from the producer page. Leave empty if not needed.">
+            <TextField
+              label="Account holder name"
+              value={f.accountHolderName}
+              onChange={set('accountHolderName')}
+              onBlur={blur('accountHolderName')}
+              error={!!showErr('accountHolderName')}
+              helperText={showErr('accountHolderName')}
+            />
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField
+                label="Account number"
+                value={f.accountNumber}
+                onChange={set('accountNumber', (v) => V.onlyDigits(v).slice(0, 18))}
+                onBlur={blur('accountNumber')}
+                error={!!showErr('accountNumber')}
+                helperText={showErr('accountNumber') || 'Digits only, 9–18 long'}
+                inputProps={{ inputMode: 'numeric', maxLength: 18 }}
+              />
+              <TextField
+                label="IFSC code"
+                value={f.ifscCode}
+                onChange={set('ifscCode', (v) => V.upper(v).replace(/[^A-Z0-9]/g, '').slice(0, 11))}
+                onBlur={blur('ifscCode')}
+                error={!!showErr('ifscCode')}
+                helperText={showErr('ifscCode')}
+                inputProps={{ maxLength: 11 }}
+              />
+            </Stack>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField label="Bank name" value={f.bankName} onChange={set('bankName')} />
+              <TextField label="Branch" value={f.bankBranch} onChange={set('bankBranch')} />
             </Stack>
           </FormSection>
 

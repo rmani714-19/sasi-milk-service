@@ -5,7 +5,9 @@ import com.sasimilkservice.common.crypto.FieldCrypto;
 import com.sasimilkservice.common.error.BusinessRuleException;
 import com.sasimilkservice.common.error.NotFoundException;
 import com.sasimilkservice.producer.domain.Producer;
+import com.sasimilkservice.producer.domain.ProducerBankAccount;
 import com.sasimilkservice.producer.domain.ProducerRegionHistory;
+import com.sasimilkservice.producer.repository.ProducerBankAccountRepository;
 import com.sasimilkservice.producer.repository.ProducerRegionHistoryRepository;
 import com.sasimilkservice.producer.repository.ProducerRepository;
 import com.sasimilkservice.producer.spi.ProducerDirectory;
@@ -25,17 +27,20 @@ import java.util.UUID;
 public class ProducerService implements ProducerDirectory {
 
     private final ProducerRepository producers;
+    private final ProducerBankAccountRepository bankAccounts;
     private final ProducerRegionHistoryRepository regionHistory;
     private final RegionDirectory regions;
     private final FieldCrypto crypto;
     private final AuditRecorder audit;
 
     public ProducerService(ProducerRepository producers,
+                           ProducerBankAccountRepository bankAccounts,
                            ProducerRegionHistoryRepository regionHistory,
                            RegionDirectory regions,
                            FieldCrypto crypto,
                            AuditRecorder audit) {
         this.producers = producers;
+        this.bankAccounts = bankAccounts;
         this.regionHistory = regionHistory;
         this.regions = regions;
         this.crypto = crypto;
@@ -69,9 +74,18 @@ public class ProducerService implements ProducerDirectory {
         if (cmd.joiningDate() != null) {
             p.setJoiningDate(cmd.joiningDate());
         }
+        AddBankAccountCommand bank = cmd.bank();
+        boolean withBank = bank != null && bank.isAnyFilled();
+        if (withBank && !bank.isComplete()) {
+            throw new BusinessRuleException(
+                    "Bank details: account holder, account number and IFSC are all needed (or leave them all empty)");
+        }
         p = producers.save(p);
         audit.record("PRODUCER_CREATED", "Producer", p.getId(),
                 "Producer " + p.getProducerNumber() + " created");
+        if (withBank) {
+            addBankAccount(p.getId(), bank);
+        }
         return p;
     }
 
@@ -120,6 +134,112 @@ public class ProducerService implements ProducerDirectory {
         audit.record("PRODUCER_DEACTIVATED", "Producer", p.getId(),
                 "Producer " + p.getProducerNumber() + " deactivated");
         return p;
+    }
+
+    public List<ProducerBankAccount> bankAccountsOf(long producerId) {
+        require(producerId);
+        return bankAccounts.findByProducerIdOrderByIdDesc(producerId);
+    }
+
+    @Transactional
+    public ProducerBankAccount addBankAccount(long producerId, AddBankAccountCommand cmd) {
+        Producer p = require(producerId);
+        String digits = cleanAccountNumber(cmd.accountNumber());
+
+        bankAccounts.findByProducerIdAndPrimaryTrueAndStatus(producerId, ProducerBankAccount.Status.ACTIVE)
+                .ifPresent(existing -> {
+                    existing.setPrimary(false);
+                    // push the demote before inserting the new primary: the partial unique
+                    // index (one active primary per producer) is checked per statement
+                    bankAccounts.saveAndFlush(existing);
+                });
+
+        ProducerBankAccount acc = new ProducerBankAccount();
+        acc.setProducerId(producerId);
+        acc.setAccountHolderName(cmd.accountHolderName().trim());
+        acc.setAccountNumberEnc(crypto.encrypt(digits));
+        acc.setAccountNumberLast4(FieldCrypto.lastFour(digits));
+        acc.setAccountNumberHash(crypto.blindIndex(digits));
+        acc.setIfscCode(cmd.ifscCode().trim().toUpperCase());
+        acc.setBankName(blankToNull(cmd.bankName()));
+        acc.setBankBranch(blankToNull(cmd.bankBranch()));
+        acc.setPrimary(true);
+        acc = bankAccounts.save(acc);
+
+        audit.record("BANK_DETAILS_UPDATED", "Producer", p.getId(),
+                "Bank account ending " + acc.getAccountNumberLast4() + " added for "
+                        + p.getProducerNumber());
+        return acc;
+    }
+
+    @Transactional
+    public ProducerBankAccount updateBankAccount(long producerId, long accountId, UpdateBankAccountCommand cmd) {
+        ProducerBankAccount acc = requireBankAccount(producerId, accountId);
+        acc.setAccountHolderName(cmd.accountHolderName().trim());
+        acc.setIfscCode(cmd.ifscCode().trim().toUpperCase());
+        acc.setBankName(blankToNull(cmd.bankName()));
+        acc.setBankBranch(blankToNull(cmd.bankBranch()));
+        if (cmd.accountNumber() != null && !cmd.accountNumber().isBlank()) {
+            String digits = cleanAccountNumber(cmd.accountNumber());
+            acc.setAccountNumberEnc(crypto.encrypt(digits));
+            acc.setAccountNumberLast4(FieldCrypto.lastFour(digits));
+            acc.setAccountNumberHash(crypto.blindIndex(digits));
+        }
+        audit.record("BANK_DETAILS_UPDATED", "Producer", producerId,
+                "Bank account " + accountId + " (ending " + acc.getAccountNumberLast4() + ") updated");
+        return acc;
+    }
+
+    @Transactional
+    public ProducerBankAccount setPrimaryBankAccount(long producerId, long accountId) {
+        ProducerBankAccount acc = requireBankAccount(producerId, accountId);
+        if (acc.getStatus() != ProducerBankAccount.Status.ACTIVE) {
+            throw new BusinessRuleException("Cannot make an inactive account primary");
+        }
+        if (acc.isPrimary()) {
+            return acc;
+        }
+        bankAccounts.findByProducerIdAndPrimaryTrueAndStatus(producerId, ProducerBankAccount.Status.ACTIVE)
+                .ifPresent(current -> {
+                    current.setPrimary(false);
+                    bankAccounts.saveAndFlush(current);
+                });
+        acc.setPrimary(true);
+        audit.record("BANK_DETAILS_UPDATED", "Producer", producerId,
+                "Bank account " + accountId + " set as primary");
+        return acc;
+    }
+
+    @Transactional
+    public ProducerBankAccount deactivateBankAccount(long producerId, long accountId) {
+        ProducerBankAccount acc = requireBankAccount(producerId, accountId);
+        acc.setStatus(ProducerBankAccount.Status.INACTIVE);
+        acc.setPrimary(false);
+        audit.record("BANK_DETAILS_UPDATED", "Producer", producerId,
+                "Bank account " + accountId + " deactivated");
+        return acc;
+    }
+
+    private ProducerBankAccount requireBankAccount(long producerId, long accountId) {
+        require(producerId);
+        ProducerBankAccount acc = bankAccounts.findById(accountId)
+                .orElseThrow(() -> NotFoundException.of("Bank account", accountId));
+        if (!acc.getProducerId().equals(producerId)) {
+            throw NotFoundException.of("Bank account", accountId);
+        }
+        return acc;
+    }
+
+    private static String cleanAccountNumber(String raw) {
+        String digits = raw == null ? "" : raw.replaceAll("\\s", "");
+        if (digits.length() < 6) {
+            throw new BusinessRuleException("Bank account number looks invalid");
+        }
+        return digits;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
     }
 
     private Producer.PaymentFrequency parseFrequency(String raw, Producer.PaymentFrequency fallback) {
@@ -212,7 +332,8 @@ public class ProducerService implements ProducerDirectory {
             String producerName, String mobileNumber, String alternateMobile,
             String email, String address, String aadhaarNumber,
             Long regionId, java.time.LocalDate joiningDate, String notes,
-            String paymentFrequency) {
+            String paymentFrequency,
+            AddBankAccountCommand bank) {
     }
 
     public record UpdateProducerCommand(
@@ -220,5 +341,28 @@ public class ProducerService implements ProducerDirectory {
             String address, String aadhaarNumber,
             Long regionId, String regionChangeReason, String notes,
             String paymentFrequency) {
+    }
+
+    public record UpdateBankAccountCommand(
+            String accountHolderName, String accountNumber, String ifscCode,
+            String bankName, String bankBranch) {
+    }
+
+    public record AddBankAccountCommand(
+            String accountHolderName, String accountNumber, String ifscCode,
+            String bankName, String bankBranch) {
+
+        boolean isAnyFilled() {
+            return notBlank(accountHolderName) || notBlank(accountNumber) || notBlank(ifscCode)
+                    || notBlank(bankName) || notBlank(bankBranch);
+        }
+
+        boolean isComplete() {
+            return notBlank(accountHolderName) && notBlank(accountNumber) && notBlank(ifscCode);
+        }
+
+        private static boolean notBlank(String s) {
+            return s != null && !s.isBlank();
+        }
     }
 }
