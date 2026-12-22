@@ -4,6 +4,7 @@
 #
 #   sudo bash deploy/server-setup.sh --check                  look only: OS, size, public IP, NAT
 #   sudo bash deploy/server-setup.sh --no-sleep               prepare the server (never sleeps)
+#        [--tailscale]                    private access: install Tailscale, open NO web port (only SSH over the tailnet)
 #        [--deploy-key ci.pub]            only for automatic deployment from GitHub
 #        [--ssh-from 203.0.113.7/32]      allow SSH only from this range (CI must be able to reach it)
 #        [--disable-ssh-passwords]        only once you have logged in with a key yourself
@@ -11,11 +12,12 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd -P)"
-check_only=false; deploy_key=""; ssh_from=""; no_passwords=false; no_sleep=false
+check_only=false; deploy_key=""; ssh_from=""; no_passwords=false; no_sleep=false; use_tailscale=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) check_only=true ;;
     --no-sleep) no_sleep=true ;;
+    --tailscale) use_tailscale=true ;;
     --deploy-key) deploy_key="$2"; shift ;;
     --ssh-from) ssh_from="$2"; shift ;;
     --disable-ssh-passwords) no_passwords=true ;;
@@ -55,6 +57,16 @@ say "Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl openssl ufw fail2ban unattended-upgrades age rclone >/dev/null
+
+if $use_tailscale && ! command -v tailscale >/dev/null; then
+  say "Tailscale (from Tailscale's own package repository)"
+  install -d -m 0755 /usr/share/keyrings
+  curl -fsSL "https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  curl -fsSL "https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME.tailscale-keyring.list" -o /etc/apt/sources.list.d/tailscale.list
+  apt-get update -qq
+  apt-get install -y -qq tailscale >/dev/null
+  systemctl enable --now tailscaled >/dev/null
+fi
 
 say "Docker Engine and Compose"
 if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
@@ -101,14 +113,20 @@ if [ -n "$deploy_key" ]; then
   [ -f "$root/.env" ] && chown root:sms-deploy "$root/.env" && chmod 640 "$root/.env"
 fi
 
-say "Firewall (only 80, 443 and SSH; the database and backend are never published)"
+if $use_tailscale; then say "Firewall (no web port at all: the app is reachable only through Tailscale)"
+else say "Firewall (only 80, 443 and SSH; the database and backend are never published)"; fi
 ufw default deny incoming >/dev/null
 ufw default allow outgoing >/dev/null
 ssh_port="$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')"; ssh_port="${ssh_port:-22}"
 if [ -n "$ssh_from" ]; then ufw allow from "$ssh_from" to any port "$ssh_port" proto tcp >/dev/null
 else ufw limit "$ssh_port"/tcp >/dev/null; fi
-ufw allow 80/tcp >/dev/null
-ufw allow 443/tcp >/dev/null
+if $use_tailscale; then
+  # SSH from other devices in the tailnet (the CI runner joins it for a deployment)
+  ufw allow in on tailscale0 to any port "$ssh_port" proto tcp >/dev/null
+else
+  ufw allow 80/tcp >/dev/null
+  ufw allow 443/tcp >/dev/null
+fi
 ufw --force enable >/dev/null
 ufw status | sed 's/^/   /'
 printf '[sshd]\nenabled = true\nmaxretry = 5\nbantime = 1h\n' > /etc/fail2ban/jail.d/sms.local
@@ -133,4 +151,11 @@ systemctl daemon-reload
 for t in sms-cert-renew sms-monitor sms-offsite sms-restore-test; do systemctl enable --now "$t.timer" >/dev/null; done
 
 say "Done"
-echo "Next: sudo $root/sms init --ip ${public_ip:-<static ip>}   (../install.sh does this for you)"
+if $use_tailscale; then
+  echo "Next: 1) sudo tailscale up --hostname=<name, e.g. sms-prod>   (opens a sign-in link; use your own Tailscale account)"
+  echo "      2) in the Tailscale admin console: DNS -> enable MagicDNS and HTTPS certificates"
+  echo "      3) sudo $root/sms init --tailscale   (../install.sh --tailscale does 3 and 4 for you), then: sudo $root/sms tailscale serve"
+  echo "Optional, once you can SSH in through Tailscale: sudo ufw delete limit ${ssh_port}/tcp   (closes SSH on the LAN/internet)"
+else
+  echo "Next: sudo $root/sms init --ip ${public_ip:-<static ip>}   (../install.sh does this for you)"
+fi

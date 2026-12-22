@@ -67,6 +67,34 @@ Go back by hand with `sudo sms rollback`.
 Everything lives in that one folder: the settings (`.env`), `backups/`, `logs/`. The database is in the Docker volume
 `sms_pgdata`: **never** run `docker compose down -v` or `docker volume rm`.
 
+## Private access with Tailscale (no public IP, no open port)
+
+The app is then reachable only by devices signed in to **your** Tailscale network. The web server listens on
+`127.0.0.1` only; Tailscale publishes it with a real HTTPS certificate for `https://<name>.<tailnet>.ts.net`, issues
+and renews that certificate itself, and nothing on your LAN or the internet can open the app. No router settings,
+no static IP, no Let's Encrypt.
+
+1. Tailscale admin console → **DNS**: turn on **MagicDNS** and **HTTPS Certificates**. Add the rules from
+   [CICD.md](CICD.md#tailscale-rules) (tags `tag:server`, `tag:ci`).
+2. On the Ubuntu computer (unpack the install package, then):
+
+```bash
+sudo ./install.sh --tailscale                                      # Docker, Tailscale, firewall with NO web port, the app
+sudo tailscale up --hostname=sms-prod --advertise-tags=tag:server  # prints a sign-in link: open it with your Tailscale account
+sudo sms tailscale serve                                           # prints https://sms-prod.<tailnet>.ts.net
+sudo sms user password admin
+```
+
+3. Everyone who needs the app: invite them in the Tailscale admin console (Users), they install the Tailscale app on
+   their phone or PC, sign in, and open the address above. The free plan has a small user limit; check
+   tailscale.com/pricing.
+4. Optional, once you can reach the server over Tailscale: `sudo ufw delete limit 22/tcp` closes SSH on the LAN and
+   the internet. Do not do it before you have tested an SSH login through Tailscale.
+
+`sudo sms status` shows `access: tailscale`; `sudo sms tailscale status` shows the address. In this mode
+`sms cert issue` is not used (Tailscale does the certificate). To go back to a public address, change `ACCESS_MODE`
+and `BIND_ADDR` in `.env` and use the sections below.
+
 ## The two users
 
 ```bash

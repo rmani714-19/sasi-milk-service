@@ -35,9 +35,10 @@ backup_dir() {
 
 # ---------------------------------------------------------------- settings
 cmd_init() {
-  local ip="" email="" http="" https="" env="prod"
+  local ip="" email="" http="" https="" env="prod" ts=false
   while [ $# -gt 0 ]; do
     case "$1" in
+      --tailscale) ts=true; shift ;;
       --env) env="$2"; shift 2 ;;
       --ip) ip="$2"; shift 2 ;;
       --email) email="$2"; shift 2 ;;
@@ -48,10 +49,12 @@ cmd_init() {
   done
   [ ! -e "$ENV_FILE" ] || die "$ENV_FILE already exists: edit it by hand; secrets are never overwritten"
   case "$env" in dev|prod) ;; *) die "--env must be dev or prod" ;; esac
-  [ -n "$ip" ] || die "usage: ./sms init --ip <static public IP, or this computer's network IP> [--email you@example.com] [--env dev|prod]"
+  if $ts; then ip="${ip:-127.0.0.1}"; http="${http:-8088}"; https="${https:-8443}"; fi
+  [ -n "$ip" ] || die "usage: ./sms init --ip <static public IP, or this computer's network IP> [--email you@example.com] [--env dev|prod]   (or --tailscale for private access: no IP needed)"
   [ -f "$HERE/.env.example" ] || die ".env.example not found"
   umask 077
-  local pg own app bak jwt key
+  local pg own app bak jwt key mode=()
+  if $ts; then mode=(-e "s|^ACCESS_MODE=.*|ACCESS_MODE=tailscale|" -e "s|^BIND_ADDR=.*|BIND_ADDR=127.0.0.1|"); fi
   pg="$(openssl rand -hex 24)"; own="$(openssl rand -hex 24)"; app="$(openssl rand -hex 24)"
   bak="$(openssl rand -hex 24)"; jwt="$(openssl rand -hex 48)"; key="$(openssl rand -base64 32)"
   sed -e "s|^SMS_ENV=.*|SMS_ENV=$env|" -e "s|^PUBLIC_IP=.*|PUBLIC_IP=$ip|" -e "s|^LETSENCRYPT_EMAIL=.*|LETSENCRYPT_EMAIL=$email|" \
@@ -59,6 +62,7 @@ cmd_init() {
       -e "s|^DB_APP_PASSWORD=.*|DB_APP_PASSWORD=$app|" -e "s|^DB_BACKUP_PASSWORD=.*|DB_BACKUP_PASSWORD=$bak|" \
       -e "s|^JWT_SECRET=.*|JWT_SECRET=$jwt|" -e "s|^FIELD_ENCRYPTION_KEY=.*|FIELD_ENCRYPTION_KEY=$key|" \
       ${http:+-e "s|^HTTP_PORT=.*|HTTP_PORT=$http|"} ${https:+-e "s|^HTTPS_PORT=.*|HTTPS_PORT=$https|"} \
+      ${mode[@]+"${mode[@]}"} \
       "$HERE/.env.example" > "$ENV_FILE"
   if [ "$(id -u)" = "0" ] && id sms-deploy >/dev/null 2>&1; then
     chown root:sms-deploy "$ENV_FILE"; chmod 640 "$ENV_FILE"     # the deploy user may read it, not change it
@@ -221,6 +225,7 @@ cmd_rollback() {
 
 cmd_status() {
   echo "environment : $(setting SMS_ENV)"
+  echo "access      : $(setting ACCESS_MODE)"
   echo "version     : $(state current)"
   compose ps --format 'table {{.Service}}\t{{.Status}}'
   cmd_cert status
@@ -355,6 +360,12 @@ publish_cert() {
 
 cmd_cert() {
   local action="${1:-status}"
+  if [ "$(setting ACCESS_MODE)" = "tailscale" ]; then
+    case "$action" in
+      issue|test) die "private (Tailscale) mode: Tailscale issues and renews the certificate itself. Run: ./sms tailscale serve" ;;
+      renew) return 0 ;;
+    esac
+  fi
   case "$action" in
     issue|test)
       local ip email contact dry=""
@@ -411,6 +422,44 @@ cmd_cert() {
 cmd_backup()  { compose exec -T backup /usr/local/bin/backup.sh </dev/null; }
 cmd_backups() { compose exec -T backup /usr/local/bin/status.sh </dev/null; }
 
+# ---------------------------------------------------------------- private access (Tailscale)
+# Tailscale terminates HTTPS with its own certificate (issued and renewed by Tailscale, for <machine>.<tailnet>.ts.net)
+# and forwards to the web container, which listens on 127.0.0.1 only. Nobody on the LAN or the internet can reach it.
+ts_name() {   # this machine's name in the tailnet, e.g. sms-prod.tail1234.ts.net
+  tailscale status --json 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true
+}
+
+cmd_tailscale() {
+  local action="${1:-status}" port name
+  command -v tailscale >/dev/null || die "Tailscale is not installed here: sudo bash deploy/server-setup.sh --tailscale (or https://tailscale.com/download)"
+  port="$(setting HTTPS_PORT)"; port="${port:-443}"
+  case "$action" in
+    serve)
+      [ "$(setting ACCESS_MODE)" = "tailscale" ] || die "set ACCESS_MODE=tailscale and BIND_ADDR=127.0.0.1 in .env first (new install: ./sms init --tailscale)"
+      [ "$(setting BIND_ADDR)" = "127.0.0.1" ] || die "BIND_ADDR must be 127.0.0.1 in tailscale mode, or the app would also be open on the network"
+      name="$(ts_name)"
+      [ -n "$name" ] || die "this computer is not signed in to Tailscale: sudo tailscale up --hostname=<name>   (and enable MagicDNS + HTTPS in the Tailscale admin console)"
+      # nginx still needs a certificate on the loopback; Tailscale talks to it locally, people never see this one
+      if ! compose exec -T web test -s /etc/nginx/tls/fullchain.pem </dev/null 2>/dev/null; then
+        cmd_cert self-signed 127.0.0.1
+      fi
+      tailscale serve --bg "https+insecure://127.0.0.1:$port" || die "tailscale serve failed (try: sudo tailscale set --operator=$USER)"
+      note "private address, reachable only from devices in your tailnet: https://$name"
+      ;;
+    off)
+      tailscale serve --https=443 off || die "could not switch it off"
+      note "no longer published on the tailnet"
+      ;;
+    status)
+      name="$(ts_name)"
+      echo "tailscale   : ${name:-not signed in}"
+      [ -z "$name" ] || echo "address     : https://$name"
+      tailscale serve status 2>&1 | sed 's/^/              /'
+      ;;
+    *) die "./sms tailscale serve | off | status" ;;
+  esac
+}
+
 # sms restore <file under the backup folder> [--replace-live]
 cmd_restore() {
   local file="${1:-}" live="${2:-}"
@@ -452,7 +501,8 @@ usage() {
 ./sms rollback                       go back to the previous version
 ./sms logs [service]                 follow the logs (db, backend, web, backup)
 ./sms user list|add|password|disable <name>
-./sms cert test|issue|renew|status   HTTPS certificate for the public IP
+./sms tailscale serve|off|status    private access: publish the app on your Tailscale network (HTTPS by Tailscale)
+./sms cert test|issue|renew|status   HTTPS certificate for the public IP (public mode)
 ./sms cert self-signed <ip>          temporary certificate for a local network
 ./sms backup | backups               back up now / list
 ./sms restore <file> [--replace-live]
@@ -475,6 +525,7 @@ case "$cmd" in
   logs) compose logs -f --tail 200 "$@" ;;
   user) cmd_user "$@" ;;
   cert) cmd_cert "$@" ;;
+  tailscale) cmd_tailscale "$@" ;;
   backup) cmd_backup ;;
   backups) cmd_backups ;;
   restore) cmd_restore "$@" ;;

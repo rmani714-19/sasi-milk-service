@@ -3,8 +3,10 @@ name: Deploy (one environment)
 # The single deployment procedure, used by both pipelines. It differs between dev and production only by the
 # GitHub Environment it runs in (its own server address, SSH key, approval rules and variables).
 #
-#   Environment variables : DEPLOY_HOST, SSH_PORT (default 22), HTTPS_READY ("true" once the public check must pass)
-#   Environment secrets   : SSH_DEPLOY_KEY, SSH_KNOWN_HOSTS, ALERT_WEBHOOK_URL (optional)
+#   Environment variables : DEPLOY_HOST, SSH_PORT (default 22), HTTPS_READY ("true" once the check from outside must pass),
+#                           USE_TAILSCALE ("true": the server is private; the runner joins the tailnet first)
+#   Environment secrets   : SSH_DEPLOY_KEY, SSH_KNOWN_HOSTS, ALERT_WEBHOOK_URL (optional),
+#                           TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET (only with Tailscale)
 on:
   workflow_call:
     inputs:
@@ -44,6 +46,15 @@ jobs:
           tar -czf "$RUNNER_TEMP/bundle.tar.gz"
           docker-compose.yml docker-compose.dev.yml .env.example sms install.sh deploy
           database/init database/migrations database/scripts
+      # a private server has no public SSH port: the runner joins the tailnet for the length of this job only
+      # (an ephemeral node tagged tag:ci; the access rules decide that it may reach port 22 of the servers and nothing else)
+      - name: Join the Tailscale network
+        if: vars.USE_TAILSCALE == 'true'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
       - name: SSH key and known host
         env:
           SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}

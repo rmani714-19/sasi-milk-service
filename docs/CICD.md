@@ -91,6 +91,38 @@ could reach real data.
 Until the two `DEPLOY_*_ENABLED` variables are `true` the pipelines still test and build, and deploy nothing.
 Make the packages `ghcr.io/<owner>/sms-*` **private**, and consider making the repository private.
 
+## Tailscale rules
+
+With a private server (`sudo ./install.sh --tailscale`, see `DEPLOYMENT.md`) nothing is open to the internet, so the
+GitHub runner **joins your tailnet for the length of a deployment** (an ephemeral node, gone afterwards) and reaches
+the server over Tailscale. In the Tailscale admin console:
+
+1. **Access controls**: add tags and rules like these (keep your own existing entries):
+
+```json
+{
+  "tagOwners": { "tag:server": ["autogroup:admin"], "tag:ci": ["autogroup:admin"] },
+  "acls": [
+    { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:server:443"] },
+    { "action": "accept", "src": ["autogroup:admin"],  "dst": ["tag:server:22"] },
+    { "action": "accept", "src": ["tag:ci"],           "dst": ["tag:server:22,443"] }
+  ]
+}
+```
+
+   Members can open the app (443); only admins can SSH; the CI runner can SSH (the deploy key is further limited to
+   `deploy <sha>` and `status`) and run the health check.
+2. **Settings → OAuth clients → Generate**: scope **Auth Keys: Write**, tag `tag:ci`. Store the two values as the
+   secrets `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET`.
+3. Servers join with `--advertise-tags=tag:server` (tagged machines do not expire).
+4. Set the environment variable `USE_TAILSCALE=true`, and `DEPLOY_HOST` to the server's `*.ts.net` name.
+
+| Where | Kind | Name | Value |
+|---|---|---|---|
+| Environment `dev` and `production` | Secret | `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | from the OAuth client above |
+| both | Variable | `USE_TAILSCALE` | `true` |
+| both | Variable | `DEPLOY_HOST` | `sms-prod.<tailnet>.ts.net` (dev: `sms-dev.<tailnet>.ts.net`) |
+
 ## Rollback and emergencies
 
 * A failed health check rolls back by itself (`sms update`).

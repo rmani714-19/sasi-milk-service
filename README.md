@@ -83,14 +83,14 @@ Settlement rounding is banker's rounding to the whole rupee.
 
 ## Production deployment
 
-One computer (Ubuntu), static public IP, HTTPS. Everything is in the project root:
+One computer (Ubuntu). Private access through Tailscale (no public IP, nothing open to the internet), or a static public IP with HTTPS. Everything is in the project root:
 
 ```
 docker-compose.yml   db, migrate, backend, web, backup
 docker-compose.dev.yml   dev computer only: database + API on 127.0.0.1 (SMS_ENV=dev)
 .env.example         all settings (copy to .env, or run ./sms init)
 sms                  everyday commands (./sms help)
-install.sh           sudo ./install.sh --ip <address>
+install.sh           sudo ./install.sh --tailscale   (or --ip <address> for a public address)
 ```
 
 Steps and details: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Build, test and deploy for dev and production: [docs/CICD.md](docs/CICD.md).
